@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import type { DragEvent, FormEvent } from 'react';
-import { Plus, Trash2, X, UploadCloud, MapPin, Calendar, User, Pencil } from 'lucide-react';
+import { Plus, Trash2, X, UploadCloud, MapPin, Calendar, User, Pencil, ChevronLeft, ChevronRight, Camera } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import DatePicker from './DatePicker';
@@ -8,7 +8,8 @@ import DatePicker from './DatePicker';
 interface LostItem {
   id: string;
   description: string;
-  image_url: string | null;
+  image_url: string | null;   // legacy — kept for compat
+  images: string[];            // multi-photo array (source of truth)
   found_date: string;
   found_by: string | null;
   location_found: string | null;
@@ -25,7 +26,7 @@ type FormData = {
   location_found: string;
   guest_name: string;
   notes: string;
-  image_url: string;
+  images: string[];
   status: LostItem['status'];
 };
 
@@ -38,47 +39,117 @@ const STATUS_STYLE: Record<string, string> = {
   descartado: 'bg-gray-100 text-gray-500 border-gray-200',
 };
 
-// ── Module-level photo drop zone (stable reference, no remount) ──
-function PhotoZone({
-  imageUrl, dragOver, uploading,
-  onDragOver, onDragLeave, onDrop, onClick, onClear, fileRef, onChange,
+// ── Lightbox (module-level, stable) ──
+function Lightbox({ images, index, onClose, onPrev, onNext }: {
+  images: string[]; index: number;
+  onClose: () => void; onPrev: () => void; onNext: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90"
+      onClick={onClose}>
+      <button onClick={e => { e.stopPropagation(); onPrev(); }} disabled={index === 0}
+        className="absolute left-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/20 hover:bg-white/40 flex items-center justify-center text-white disabled:opacity-20 transition-colors">
+        <ChevronLeft size={22} />
+      </button>
+      <img src={images[index]} alt={`foto ${index + 1}`}
+        className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain"
+        onClick={e => e.stopPropagation()} />
+      <button onClick={e => { e.stopPropagation(); onNext(); }} disabled={index === images.length - 1}
+        className="absolute right-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/20 hover:bg-white/40 flex items-center justify-center text-white disabled:opacity-20 transition-colors">
+        <ChevronRight size={22} />
+      </button>
+      <button onClick={onClose}
+        className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/20 hover:bg-white/40 flex items-center justify-center text-white transition-colors">
+        <X size={18} />
+      </button>
+      <p className="absolute bottom-4 text-white/60 text-sm">{index + 1} / {images.length}</p>
+    </div>
+  );
+}
+
+// ── Card photo strip (module-level) ──
+function CardPhotos({ images, onLightbox }: {
+  images: string[];
+  onLightbox: (i: number) => void;
+}) {
+  if (images.length === 0) {
+    return <div className="w-full h-full flex items-center justify-center text-5xl">🔍</div>;
+  }
+  if (images.length === 1) {
+    return (
+      <img src={images[0]} alt="foto" onClick={() => onLightbox(0)}
+        className="w-full h-full object-cover cursor-zoom-in" />
+    );
+  }
+  return (
+    <div className="w-full h-full grid grid-cols-2 gap-0.5 cursor-pointer" onClick={() => onLightbox(0)}>
+      <img src={images[0]} alt="foto 1" className="w-full h-full object-cover" />
+      <div className="relative">
+        <img src={images[1]} alt="foto 2" className="w-full h-full object-cover" />
+        {images.length > 2 && (
+          <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+            <span className="text-white font-bold text-lg">+{images.length - 2}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Photo gallery editor inside modal (module-level) ──
+function PhotoGalleryEditor({
+  images, uploading, dragOver,
+  onDragOver, onDragLeave, onDrop, onAdd, onRemove, fileRef, onChange,
 }: {
-  imageUrl: string; dragOver: boolean; uploading: boolean;
+  images: string[]; uploading: boolean; dragOver: boolean;
   onDragOver: (e: DragEvent) => void;
   onDragLeave: () => void;
   onDrop: (e: DragEvent) => void;
-  onClick: () => void;
-  onClear: (e: React.MouseEvent) => void;
-  fileRef: React.RefObject<HTMLInputElement>;
+  onAdd: () => void;
+  onRemove: (i: number) => void;
+  fileRef: React.RefObject<HTMLInputElement | null>;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
 }) {
   return (
-    <div
-      onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onClick={onClick}
-      className={`relative border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-colors ${
-        dragOver ? 'border-blue-400 bg-blue-50' : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
-      }`}>
-      {imageUrl ? (
-        <div className="relative inline-block">
-          <img src={imageUrl} alt="preview" className="mx-auto max-h-36 rounded-lg object-cover" />
-          <button type="button" onClick={onClear}
-            className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center text-xs">
-            ✕
-          </button>
-        </div>
-      ) : uploading ? (
-        <div className="space-y-2">
-          <UploadCloud size={28} className="mx-auto text-blue-400 animate-pulse" />
-          <p className="text-sm text-gray-400">Subiendo foto...</p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          <UploadCloud size={28} className="mx-auto text-gray-300" />
-          <p className="text-sm font-medium text-gray-500">Arrastrá la foto aquí</p>
-          <p className="text-xs text-gray-400">o hacé click para seleccionar</p>
+    <div className="space-y-2">
+      <label className="block text-xs font-semibold text-gray-600">Fotos</label>
+
+      {/* Existing photos grid */}
+      {images.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {images.map((url, i) => (
+            <div key={url} className="relative w-20 h-20 rounded-xl overflow-hidden border border-gray-200 flex-shrink-0">
+              <img src={url} alt={`foto ${i + 1}`} className="w-full h-full object-cover" />
+              <button type="button" onClick={() => onRemove(i)}
+                className="absolute top-0.5 right-0.5 w-5 h-5 bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] leading-none shadow">
+                ✕
+              </button>
+            </div>
+          ))}
         </div>
       )}
-      <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onChange} />
+
+      {/* Drop zone */}
+      <div
+        onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} onClick={onAdd}
+        className={`border-2 border-dashed rounded-xl px-4 py-3 text-center cursor-pointer transition-colors ${
+          dragOver ? 'border-blue-400 bg-blue-50' : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
+        }`}>
+        {uploading ? (
+          <div className="flex items-center justify-center gap-2 py-1">
+            <UploadCloud size={18} className="text-blue-400 animate-pulse" />
+            <p className="text-sm text-gray-400">Subiendo foto...</p>
+          </div>
+        ) : (
+          <div className="flex items-center justify-center gap-2 py-1">
+            <Camera size={16} className="text-gray-300" />
+            <p className="text-sm text-gray-400">
+              {images.length === 0 ? 'Arrastrá o clickeá para agregar fotos' : 'Agregar otra foto'}
+            </p>
+          </div>
+        )}
+        <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={onChange} />
+      </div>
     </div>
   );
 }
@@ -87,6 +158,10 @@ export default function LostFoundTab() {
   const { profile: _profile } = useAuth();
   const [items,        setItems]        = useState<LostItem[]>([]);
   const [loading,      setLoading]      = useState(true);
+
+  // ── Lightbox ──
+  const [lightboxItem,  setLightboxItem]  = useState<LostItem | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState(0);
 
   // ── Add modal ──
   const [showAdd,      setShowAdd]      = useState(false);
@@ -97,11 +172,11 @@ export default function LostFoundTab() {
   const addFileRef = useRef<HTMLInputElement>(null);
 
   // ── Edit modal ──
-  const [editTarget,   setEditTarget]   = useState<LostItem | null>(null);
-  const [editSaving,   setEditSaving]   = useState(false);
-  const [editError,    setEditError]    = useState<string | null>(null);
-  const [editDragOver, setEditDragOver] = useState(false);
-  const [editUploading,setEditUploading]= useState(false);
+  const [editTarget,    setEditTarget]    = useState<LostItem | null>(null);
+  const [editSaving,    setEditSaving]    = useState(false);
+  const [editError,     setEditError]     = useState<string | null>(null);
+  const [editDragOver,  setEditDragOver]  = useState(false);
+  const [editUploading, setEditUploading] = useState(false);
   const editFileRef = useRef<HTMLInputElement>(null);
 
   // ── Delete modal ──
@@ -111,7 +186,7 @@ export default function LostFoundTab() {
   const today = new Date().toISOString().split('T')[0];
   const emptyForm: FormData = {
     description: '', found_date: today, found_by: '',
-    location_found: '', guest_name: '', notes: '', image_url: '', status: 'pendiente',
+    location_found: '', guest_name: '', notes: '', images: [], status: 'pendiente',
   };
   const [addForm,  setAddForm]  = useState<FormData>(emptyForm);
   const [editForm, setEditForm] = useState<FormData>(emptyForm);
@@ -120,29 +195,41 @@ export default function LostFoundTab() {
   async function fetchItems() {
     setLoading(true);
     const { data } = await supabase.from('lost_items').select('*').order('found_date', { ascending: false });
-    setItems(data ?? []);
+    // normalise: if images[] is empty/null but image_url exists, back-fill
+    const normalised = (data ?? []).map((x: LostItem) => ({
+      ...x,
+      images: (x.images && x.images.length > 0)
+        ? x.images
+        : x.image_url ? [x.image_url] : [],
+    }));
+    setItems(normalised);
     setLoading(false);
   }
   useEffect(() => { fetchItems(); }, []);
 
-  // ── Upload ──
-  async function uploadImage(file: File, forEdit: boolean) {
-    if (!file.type.startsWith('image/')) {
-      forEdit ? setEditError('Imagen inválida.') : setAddError('Imagen inválida.');
-      return;
+  // ── Upload one or multiple files ──
+  async function uploadFiles(files: FileList | File[], forEdit: boolean) {
+    const setErr = forEdit ? setEditError : setAddError;
+    const setUpl = forEdit ? setEditUploading : setAddUploading;
+    const addImgs = forEdit
+      ? (urls: string[]) => setEditForm(f => ({ ...f, images: [...f.images, ...urls] }))
+      : (urls: string[]) => setAddForm(f => ({ ...f, images: [...f.images, ...urls] }));
+
+    const arr = Array.from(files).filter(f => f.type.startsWith('image/'));
+    if (arr.length === 0) { setErr('Selecciona imágenes válidas.'); return; }
+    setUpl(true); setErr(null);
+
+    const uploaded: string[] = [];
+    for (const file of arr) {
+      const ext  = file.name.split('.').pop() || 'jpg';
+      const path = `lost-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error } = await supabase.storage.from('vitrina-images').upload(path, file);
+      if (error) { setErr(error.message); continue; }
+      const { data: pub } = supabase.storage.from('vitrina-images').getPublicUrl(path);
+      uploaded.push(pub.publicUrl);
     }
-    forEdit ? setEditUploading(true) : setAddUploading(true);
-    const ext  = file.name.split('.').pop() || 'jpg';
-    const path = `lost-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-    const { error } = await supabase.storage.from('vitrina-images').upload(path, file);
-    if (error) {
-      forEdit ? setEditUploading(false) : setAddUploading(false);
-      forEdit ? setEditError(error.message) : setAddError(error.message);
-      return;
-    }
-    const { data: pub } = supabase.storage.from('vitrina-images').getPublicUrl(path);
-    if (forEdit) { setEditForm(f => ({ ...f, image_url: pub.publicUrl })); setEditUploading(false); }
-    else         { setAddForm(f => ({ ...f, image_url: pub.publicUrl }));  setAddUploading(false); }
+    if (uploaded.length) addImgs(uploaded);
+    setUpl(false);
   }
 
   // ── Add submit ──
@@ -152,7 +239,8 @@ export default function LostFoundTab() {
     setAdding(true); setAddError(null);
     const { data, error } = await supabase.from('lost_items').insert({
       description:    addForm.description.trim(),
-      image_url:      addForm.image_url      || null,
+      images:         addForm.images,
+      image_url:      addForm.images[0] ?? null,   // keep legacy col in sync
       found_date:     addForm.found_date,
       found_by:       addForm.found_by.trim()       || null,
       location_found: addForm.location_found.trim() || null,
@@ -162,7 +250,7 @@ export default function LostFoundTab() {
     }).select().single();
     setAdding(false);
     if (error) { setAddError(error.message); return; }
-    setItems(prev => [data, ...prev]);
+    setItems(prev => [{ ...data, images: data.images ?? [] }, ...prev]);
     setShowAdd(false);
     setAddForm(emptyForm);
   }
@@ -177,7 +265,7 @@ export default function LostFoundTab() {
       location_found: item.location_found ?? '',
       guest_name:     item.guest_name     ?? '',
       notes:          item.notes          ?? '',
-      image_url:      item.image_url      ?? '',
+      images:         item.images ?? [],
       status:         item.status,
     });
     setEditError(null);
@@ -191,7 +279,8 @@ export default function LostFoundTab() {
     setEditSaving(true); setEditError(null);
     const updates = {
       description:    editForm.description.trim(),
-      image_url:      editForm.image_url      || null,
+      images:         editForm.images,
+      image_url:      editForm.images[0] ?? null,
       found_date:     editForm.found_date,
       found_by:       editForm.found_by.trim()       || null,
       location_found: editForm.location_found.trim() || null,
@@ -222,7 +311,6 @@ export default function LostFoundTab() {
 
   const pendientes = items.filter(x => x.status === 'pendiente').length;
 
-  // ── Status pill selector (inline, stable) ──
   function StatusPicker({ value, onChange }: { value: LostItem['status']; onChange: (s: LostItem['status']) => void }) {
     return (
       <div className="flex gap-2">
@@ -230,15 +318,72 @@ export default function LostFoundTab() {
           <button key={s} type="button" onClick={() => onChange(s)}
             className={`flex-1 py-2 text-xs font-semibold rounded-xl border-2 transition-all ${
               value === s
-                ? s === 'pendiente'  ? 'border-amber-400 bg-amber-400 text-white'
-                : s === 'reclamado'  ? 'border-green-500 bg-green-500 text-white'
-                :                     'border-gray-400 bg-gray-400 text-white'
+                ? s === 'pendiente' ? 'border-amber-400 bg-amber-400 text-white'
+                : s === 'reclamado' ? 'border-green-500 bg-green-500 text-white'
+                :                    'border-gray-400 bg-gray-400 text-white'
                 : 'border-gray-200 text-gray-400 hover:border-gray-300'
             }`}>
             {STATUS_LABEL[s]}
           </button>
         ))}
       </div>
+    );
+  }
+
+  // ── Shared text fields (inlined, no inner component) ──
+  function TextFields({ form, setF }: { form: FormData; setF: React.Dispatch<React.SetStateAction<FormData>> }) {
+    return (
+      <>
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 mb-1">Descripción *</label>
+          <input type="text" value={form.description}
+            onChange={e => setF(f => ({ ...f, description: e.target.value }))}
+            placeholder="Ej: Cargador iPhone negro, billetera café..."
+            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">Fecha hallado</label>
+            <DatePicker value={form.found_date}
+              onChange={v => setF(f => ({ ...f, found_date: v || today }))}
+              placeholder="Seleccionar fecha" useFixed />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado en</label>
+            <input type="text" value={form.location_found}
+              onChange={e => setF(f => ({ ...f, location_found: e.target.value }))}
+              placeholder="Hab. 203, lobby..."
+              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado por</label>
+            <input type="text" value={form.found_by}
+              onChange={e => setF(f => ({ ...f, found_by: e.target.value }))}
+              placeholder="Nombre del staff"
+              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">Reclamado por</label>
+            <input type="text" value={form.guest_name}
+              onChange={e => setF(f => ({ ...f, guest_name: e.target.value }))}
+              placeholder="Nombre del huésped"
+              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
+          </div>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 mb-1">Estado</label>
+          <StatusPicker value={form.status} onChange={s => setF(f => ({ ...f, status: s }))} />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 mb-1">Notas</label>
+          <textarea value={form.notes} rows={2}
+            onChange={e => setF(f => ({ ...f, notes: e.target.value }))}
+            placeholder="Detalles adicionales..."
+            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300 resize-none" />
+        </div>
+      </>
     );
   }
 
@@ -268,14 +413,17 @@ export default function LostFoundTab() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
           {items.map(item => (
             <div key={item.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col">
-              <div className="relative bg-gray-50 aspect-square">
-                {item.image_url
-                  ? <img src={item.image_url} alt={item.description} className="w-full h-full object-cover" />
-                  : <div className="w-full h-full flex items-center justify-center text-5xl">🔍</div>
-                }
+              <div className="relative bg-gray-50 aspect-square overflow-hidden">
+                <CardPhotos images={item.images}
+                  onLightbox={i => { setLightboxItem(item); setLightboxIndex(i); }} />
                 <span className={`absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full border ${STATUS_STYLE[item.status]}`}>
                   {STATUS_LABEL[item.status]}
                 </span>
+                {item.images.length > 1 && (
+                  <span className="absolute bottom-2 left-2 bg-black/50 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
+                    <Camera size={9} /> {item.images.length}
+                  </span>
+                )}
                 <button onClick={() => setDeleteTarget(item)}
                   className="absolute top-2 right-2 w-6 h-6 bg-white/90 rounded-full flex items-center justify-center text-gray-400 hover:text-red-500 shadow-sm transition-colors">
                   <Trash2 size={11} />
@@ -327,6 +475,17 @@ export default function LostFoundTab() {
         </div>
       )}
 
+      {/* ── Lightbox ── */}
+      {lightboxItem && (
+        <Lightbox
+          images={lightboxItem.images}
+          index={lightboxIndex}
+          onClose={() => setLightboxItem(null)}
+          onPrev={() => setLightboxIndex(i => Math.max(0, i - 1))}
+          onNext={() => setLightboxIndex(i => Math.min(lightboxItem.images.length - 1, i + 1))}
+        />
+      )}
+
       {/* ── Add Modal ── */}
       {showAdd && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -336,65 +495,17 @@ export default function LostFoundTab() {
               <button onClick={() => setShowAdd(false)} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
             </div>
             <form onSubmit={handleAddSubmit} className="px-6 py-4 space-y-4 overflow-y-auto flex-1">
-              <PhotoZone
-                imageUrl={addForm.image_url} dragOver={addDragOver} uploading={addUploading}
+              <PhotoGalleryEditor
+                images={addForm.images} uploading={addUploading} dragOver={addDragOver}
                 onDragOver={e => { e.preventDefault(); setAddDragOver(true); }}
                 onDragLeave={() => setAddDragOver(false)}
-                onDrop={e => { e.preventDefault(); setAddDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) uploadImage(f, false); }}
-                onClick={() => addFileRef.current?.click()}
-                onClear={e => { e.stopPropagation(); setAddForm(f => ({ ...f, image_url: '' })); }}
+                onDrop={e => { e.preventDefault(); setAddDragOver(false); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files, false); }}
+                onAdd={() => addFileRef.current?.click()}
+                onRemove={i => setAddForm(f => ({ ...f, images: f.images.filter((_, idx) => idx !== i) }))}
                 fileRef={addFileRef}
-                onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f, false); }}
+                onChange={e => { if (e.target.files?.length) uploadFiles(e.target.files, false); e.target.value = ''; }}
               />
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Descripción *</label>
-                <input type="text" value={addForm.description}
-                  onChange={e => setAddForm(f => ({ ...f, description: e.target.value }))}
-                  placeholder="Ej: Cargador iPhone negro, billetera café..."
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Fecha hallado</label>
-                  <DatePicker value={addForm.found_date}
-                    onChange={v => setAddForm(f => ({ ...f, found_date: v || today }))}
-                    placeholder="Seleccionar fecha" useFixed />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado en</label>
-                  <input type="text" value={addForm.location_found}
-                    onChange={e => setAddForm(f => ({ ...f, location_found: e.target.value }))}
-                    placeholder="Hab. 203, lobby..."
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado por</label>
-                  <input type="text" value={addForm.found_by}
-                    onChange={e => setAddForm(f => ({ ...f, found_by: e.target.value }))}
-                    placeholder="Nombre del staff"
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Reclamado por</label>
-                  <input type="text" value={addForm.guest_name}
-                    onChange={e => setAddForm(f => ({ ...f, guest_name: e.target.value }))}
-                    placeholder="Nombre del huésped"
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Estado</label>
-                <StatusPicker value={addForm.status} onChange={s => setAddForm(f => ({ ...f, status: s }))} />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Notas</label>
-                <textarea value={addForm.notes} rows={2}
-                  onChange={e => setAddForm(f => ({ ...f, notes: e.target.value }))}
-                  placeholder="Detalles adicionales..."
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300 resize-none" />
-              </div>
+              <TextFields form={addForm} setF={setAddForm} />
               {addError && <p className="text-sm text-red-500">{addError}</p>}
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => setShowAdd(false)}
@@ -420,65 +531,17 @@ export default function LostFoundTab() {
               <button onClick={() => setEditTarget(null)} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
             </div>
             <form onSubmit={handleEditSubmit} className="px-6 py-4 space-y-4 overflow-y-auto flex-1">
-              <PhotoZone
-                imageUrl={editForm.image_url} dragOver={editDragOver} uploading={editUploading}
+              <PhotoGalleryEditor
+                images={editForm.images} uploading={editUploading} dragOver={editDragOver}
                 onDragOver={e => { e.preventDefault(); setEditDragOver(true); }}
                 onDragLeave={() => setEditDragOver(false)}
-                onDrop={e => { e.preventDefault(); setEditDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) uploadImage(f, true); }}
-                onClick={() => editFileRef.current?.click()}
-                onClear={e => { e.stopPropagation(); setEditForm(f => ({ ...f, image_url: '' })); }}
+                onDrop={e => { e.preventDefault(); setEditDragOver(false); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files, true); }}
+                onAdd={() => editFileRef.current?.click()}
+                onRemove={i => setEditForm(f => ({ ...f, images: f.images.filter((_, idx) => idx !== i) }))}
                 fileRef={editFileRef}
-                onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f, true); }}
+                onChange={e => { if (e.target.files?.length) uploadFiles(e.target.files, true); e.target.value = ''; }}
               />
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Descripción *</label>
-                <input type="text" value={editForm.description}
-                  onChange={e => setEditForm(f => ({ ...f, description: e.target.value }))}
-                  placeholder="Ej: Cargador iPhone negro, billetera café..."
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Fecha hallado</label>
-                  <DatePicker value={editForm.found_date}
-                    onChange={v => setEditForm(f => ({ ...f, found_date: v || today }))}
-                    placeholder="Seleccionar fecha" useFixed />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado en</label>
-                  <input type="text" value={editForm.location_found}
-                    onChange={e => setEditForm(f => ({ ...f, location_found: e.target.value }))}
-                    placeholder="Hab. 203, lobby..."
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Encontrado por</label>
-                  <input type="text" value={editForm.found_by}
-                    onChange={e => setEditForm(f => ({ ...f, found_by: e.target.value }))}
-                    placeholder="Nombre del staff"
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Reclamado por</label>
-                  <input type="text" value={editForm.guest_name}
-                    onChange={e => setEditForm(f => ({ ...f, guest_name: e.target.value }))}
-                    placeholder="Nombre del huésped"
-                    className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Estado</label>
-                <StatusPicker value={editForm.status} onChange={s => setEditForm(f => ({ ...f, status: s }))} />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Notas</label>
-                <textarea value={editForm.notes} rows={2}
-                  onChange={e => setEditForm(f => ({ ...f, notes: e.target.value }))}
-                  placeholder="Detalles adicionales..."
-                  className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-300 resize-none" />
-              </div>
+              <TextFields form={editForm} setF={setEditForm} />
               {editError && <p className="text-sm text-red-500">{editError}</p>}
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => setEditTarget(null)}

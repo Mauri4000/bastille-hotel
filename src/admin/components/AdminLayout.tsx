@@ -23,9 +23,9 @@ const navItems: NavItem[] = [
   { to: '/admin/shift',        icon: ClipboardList,   label: 'Cambio de Turno' },
   { to: '/admin/billetes',     icon: ClipboardList,   label: 'Billetes' },
   { to: '/admin/reportes',     icon: BarChart2,       label: 'Reportes' },
-  { to: '/admin/precios',      icon: TrendingUp,      label: 'Precios',            adminOnly: true },
+  // { to: '/admin/precios',   icon: TrendingUp,    label: 'Precios',       adminOnly: true }, // hidden
   { to: '/admin/historial',    icon: History,         label: 'Historial',          adminOnly: true },
-  { to: '/admin/spanish',      icon: GraduationCap,   label: 'Spanish School' },
+  // { to: '/admin/spanish',  icon: GraduationCap, label: 'Spanish School' }, // hidden
   { to: '/admin/danos',        icon: PackageSearch,   label: 'Cosas Dañadas' },
   { to: '/admin/blacklist',    icon: UserX,           label: 'Lista Negra' },
   // Marketing: visible only to admin and marketing role
@@ -36,7 +36,7 @@ const navItems: NavItem[] = [
 const adminItems = [
   { to: '/admin/staff',      icon: Users,    label: 'Personal' },
   { to: '/admin/planillas',  icon: Wallet,   label: 'Planillas Sueldos' },
-  { to: '/admin/impuestos',  icon: Receipt,  label: 'Impuestos' },
+  // { to: '/admin/impuestos', icon: Receipt, label: 'Impuestos' }, // hidden
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
