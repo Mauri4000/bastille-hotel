@@ -50,6 +50,8 @@ interface QuickForm {
   feriadoSundayDays: number;
   feriadoSundayRate: number;
   // Common
+  extras: number;
+  extrasDesc: string;
   advances: number;
   status: 'pendiente' | 'pagado';
 }
@@ -102,14 +104,14 @@ function calcQuick(f: QuickForm) {
     const dailyRate = f.monthlySalary / dim;
     const feriadoTotal = f.feriadoFijoWeekdayDays * dailyRate
       + f.feriadoFijoSundayDays * (f.feriadoFijoSundayRate || dailyRate);
-    const total = f.monthlySalary + feriadoTotal;
+    const total = f.monthlySalary + feriadoTotal + (f.extras || 0);
     return { dailyRate, total, toPay: Math.max(0, total - f.advances) };
   } else {
     const weekdayTotal  = f.daysWorked * f.rateWeekday;
     const sundayTotal   = f.daysSunday * f.rateSunday;
     const feriadoTotal  = f.feriadoWeekdayDays * f.feriadoWeekdayRate
       + f.feriadoSundayDays * f.feriadoSundayRate;
-    const total = weekdayTotal + sundayTotal + feriadoTotal;
+    const total = weekdayTotal + sundayTotal + feriadoTotal + (f.extras || 0);
     return { dailyRate: f.rateWeekday, total, toPay: Math.max(0, total - f.advances) };
   }
 }
@@ -226,6 +228,8 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         feriadoWeekdayRate: existing.salary_type === 'por_dia' ? existing.rate_extra : 0,
         feriadoSundayDays: 0,
         feriadoSundayRate: 0,
+        extras: 0,
+        extrasDesc: '',
         advances: existing.advances,
         status: existing.status,
       };
@@ -245,6 +249,8 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
       feriadoWeekdayRate: 0,
       feriadoSundayDays: 0,
       feriadoSundayRate: 0,
+      extras: 0,
+      extrasDesc: '',
       advances: 0,
       status: 'pendiente',
     };
@@ -264,11 +270,15 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
   async function handleSave() {
     setSaving(true);
     let entry: Omit<Entry, 'id'>;
+    const extrasNote = form.extras > 0
+      ? `extras:${form.extras}${form.extrasDesc ? `:${form.extrasDesc}` : ''}`
+      : '';
     if (form.salaryType === 'fijo') {
       const dr = form.monthlySalary / (form.daysInMonth || 30);
       const feriadoNote = form.feriadoFijoSundayDays > 0
         ? `feriados_dom:${form.feriadoFijoSundayDays}@${form.feriadoFijoSundayRate}`
         : '';
+      const notes = [feriadoNote, extrasNote].filter(Boolean).join('|');
       entry = {
         year, month, ordering: 0,
         name: member.name, occupation: member.role,
@@ -277,12 +287,13 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         rate_sunday: form.feriadoFijoSundayRate, days_sunday: form.feriadoFijoSundayDays,
         rate_extra: dr, days_extra: form.feriadoFijoWeekdayDays,
         total_earned: total, advances: form.advances, total_to_pay: toPay,
-        notes: feriadoNote, status: form.status,
+        notes, status: form.status,
       };
     } else {
       const feriadoNote = form.feriadoSundayDays > 0
         ? `feriados_dom:${form.feriadoSundayDays}@${form.feriadoSundayRate}`
         : '';
+      const notes = [feriadoNote, extrasNote].filter(Boolean).join('|');
       entry = {
         year, month, ordering: 0,
         name: member.name, occupation: member.role,
@@ -291,7 +302,7 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         rate_sunday: form.rateSunday, days_sunday: form.daysSunday,
         rate_extra: form.feriadoWeekdayRate, days_extra: form.feriadoWeekdayDays,
         total_earned: total, advances: form.advances, total_to_pay: toPay,
-        notes: feriadoNote, status: form.status,
+        notes, status: form.status,
       };
     }
     onSave(entry, existing?.id);
@@ -325,6 +336,8 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
       if (form.feriadoSundayDays > 0)
         lines.push(`🎉 *Feriados Domingo:* ${form.feriadoSundayDays} × Bs. ${fmtN(form.feriadoSundayRate)} = +Bs. ${fmtN(form.feriadoSundayDays * form.feriadoSundayRate)}`);
     }
+    if (form.extras > 0)
+      lines.push(`⭐ *Extras${form.extrasDesc ? ` (${form.extrasDesc})` : ''}:* +Bs. ${fmtN(form.extras)}`);
     lines.push('');
     lines.push(`💰 *Total ganado:* Bs. ${fmtN(total)}`);
     if (form.advances > 0) lines.push(`➖ *Adelantos:* Bs. ${fmtN(form.advances)}`);
@@ -506,6 +519,20 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
               </div>
             </>
           )}
+
+          {/* Extras */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={lbl}>Extras (Bs.)</label>
+              <input className={num} type="number" step="10" value={form.extras || ''}
+                onChange={e => set('extras', +e.target.value)} placeholder="0" />
+            </div>
+            <div>
+              <label className={lbl}>Descripción</label>
+              <input className={inp} type="text" value={form.extrasDesc}
+                onChange={e => set('extrasDesc', e.target.value)} placeholder="ej. bono, comisión…" />
+            </div>
+          </div>
 
           {/* Adelantos */}
           <div>
