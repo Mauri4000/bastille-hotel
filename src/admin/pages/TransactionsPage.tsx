@@ -162,7 +162,6 @@ export default function TransactionsPage() {
   const [siaatMap, setSiaatMap] = useState<Record<string, string>>({});
 
   const isAdmin = profile?.role === 'admin' || profile?.role === 'owner';
-  const isLizz  = profile?.name?.toLowerCase() === 'lizz';
   const isOwner = profile?.role === 'owner';
   const canSeeAllTab = isOwner;
   const [activeTab, setActiveTab] = useState<Tab>('mayor');
