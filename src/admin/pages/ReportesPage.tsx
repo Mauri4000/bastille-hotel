@@ -131,7 +131,7 @@ function mapNatIdx(nat: string): number {
 export default function ReportesPage() {
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
-  const isOwner = profile?.email === 'mauridav377@gmail.com';
+  const isOwner = profile?.role === 'owner';
   const [fromDate,  setFromDate]  = useState(mondayStr());
   const [toDate,    setToDate]    = useState(todayStr());
   const [rows,      setRows]      = useState<GuestRow[] | null>(null);

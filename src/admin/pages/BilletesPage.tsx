@@ -32,6 +32,7 @@ const emptyForm = {
 
 export default function BilletesPage() {
   const { profile } = useAuth();
+  const isOwner = profile?.role === 'owner';
   const today = new Date();
   const [year,  setYear]  = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
@@ -178,16 +179,20 @@ export default function BilletesPage() {
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-3">
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 px-5 py-4">
-          <p className="text-xs text-gray-500 uppercase tracking-wider font-semibold">Total Bolivianos</p>
-          <p className="text-2xl font-bold text-gray-900 mt-1">Bs. {totalBOB.toLocaleString('es-BO')}</p>
-          <p className="text-xs text-gray-400 mt-0.5">{billetes.filter(b => b.currency !== 'USD').length} billete{billetes.filter(b => b.currency !== 'USD').length !== 1 ? 's' : ''}</p>
-        </div>
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 px-5 py-4">
-          <p className="text-xs text-gray-500 uppercase tracking-wider font-semibold">Total Dólares</p>
-          <p className="text-2xl font-bold text-gray-900 mt-1">$ {totalUSD.toFixed(2)}</p>
-          <p className="text-xs text-gray-400 mt-0.5">{billetes.filter(b => b.currency === 'USD').length} billete{billetes.filter(b => b.currency === 'USD').length !== 1 ? 's' : ''}</p>
-        </div>
+        {isOwner && (
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 px-5 py-4">
+            <p className="text-xs text-gray-500 uppercase tracking-wider font-semibold">Total Bolivianos</p>
+            <p className="text-2xl font-bold text-gray-900 mt-1">Bs. {totalBOB.toLocaleString('es-BO')}</p>
+            <p className="text-xs text-gray-400 mt-0.5">{billetes.filter(b => b.currency !== 'USD').length} billete{billetes.filter(b => b.currency !== 'USD').length !== 1 ? 's' : ''}</p>
+          </div>
+        )}
+        {isOwner && (
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100 px-5 py-4">
+            <p className="text-xs text-gray-500 uppercase tracking-wider font-semibold">Total Dólares</p>
+            <p className="text-2xl font-bold text-gray-900 mt-1">$ {totalUSD.toFixed(2)}</p>
+            <p className="text-xs text-gray-400 mt-0.5">{billetes.filter(b => b.currency === 'USD').length} billete{billetes.filter(b => b.currency === 'USD').length !== 1 ? 's' : ''}</p>
+          </div>
+        )}
       </div>
 
       {/* Table */}

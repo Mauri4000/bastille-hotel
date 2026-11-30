@@ -73,8 +73,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-0.5">
         {navItems.filter(item => {
           const role = profile?.role ?? '';
-          if (item.adminOnly && role !== 'admin') return false;
-          if (item.roles) return item.roles.includes(role);
+          const isAdmin = role === 'admin' || role === 'owner';
+          if (item.adminOnly && !isAdmin) return false;
+          if (item.roles) return item.roles.includes(role) || role === 'owner';
           if (role === 'marketing') return !!item.visibleToMarketing;
           return true;
         }).map(({ to, icon: Icon, label, exact }) => (
@@ -90,7 +91,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </NavLink>
         ))}
 
-        {profile?.role === 'admin' && (
+        {(profile?.role === 'admin' || profile?.role === 'owner') && (
           <>
             <div className="pt-3 pb-1 px-2">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-600">Admin</p>

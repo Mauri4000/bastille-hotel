@@ -161,10 +161,10 @@ export default function TransactionsPage() {
   // room_id → siaat_number map (from reservations that have wants_invoice + siaat)
   const [siaatMap, setSiaatMap] = useState<Record<string, string>>({});
 
-  const isAdmin = profile?.role === 'admin';
+  const isAdmin = profile?.role === 'admin' || profile?.role === 'owner';
   const isLizz  = profile?.name?.toLowerCase() === 'lizz';
-  const isOwner = profile?.email === 'mauridav377@gmail.com';
-  const canSeeAllTab = isAdmin && !isLizz;
+  const isOwner = profile?.role === 'owner';
+  const canSeeAllTab = isOwner;
   const [activeTab, setActiveTab] = useState<Tab>('mayor');
   const tableBodyRef = useRef<HTMLTableSectionElement>(null);
   useEffect(() => {
@@ -874,8 +874,8 @@ export default function TransactionsPage() {
             ...(canSeeAllTab ? [{ id: 'all' as Tab, emoji: '📊', label: `${MONTH_NAMES[month]} ${year}` }] : []),
             { id: 'mayor' as Tab, emoji: '💵', label: 'Caja Mayor' },
             { id: 'chica' as Tab, emoji: '🪙', label: 'Caja Chica' },
-            { id: 'bnb_eg' as Tab, emoji: '💳', label: 'Egresos BNB' },
-            ...(isAdmin ? [
+            ...(isOwner ? [{ id: 'bnb_eg' as Tab, emoji: '💳', label: 'Egresos BNB' }] : []),
+            ...(isOwner ? [
               { id: 'bnb' as Tab, emoji: '🏦', label: 'BNB Mauri' },
               { id: 'bnb_personal' as Tab, emoji: '👥', label: 'Personal BNB' },
             ] : []),
@@ -1319,12 +1319,12 @@ export default function TransactionsPage() {
                           {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
                         </td>
                       )}
-                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isAdmin && (
+                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isOwner && (
                         <td className="px-3 py-2.5 text-right font-bold text-indigo-600 text-sm border-r border-gray-200">
                           Bs. {fmt(filtered.filter(t => (t.caja === 'CUENTA BNB' || t.caja === 'TARJETA') && t.type === 'ingreso').reduce((s, t) => s + t.amount, 0))}
                         </td>
                       )}
-                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isAdmin && <td className="border-r border-gray-200" />}
+                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isOwner && <td className="border-r border-gray-200" />}
                       <td colSpan={activeTab === 'chica' || activeTab === 'bnb' || activeTab === 'bnb_eg' || activeTab === 'bnb_personal' ? 2 : 4} className="border-r border-gray-200" />
                     </tr>
                   </tfoot>
