@@ -175,7 +175,6 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
   onClose: () => void;
   onSave: (data: Omit<Entry, 'id'>, id?: string) => void;
 }) {
-  const dim = daysInMonth(year, month);
   const st = GROUP_STYLES[member.group];
 
   const initForm = (): QuickForm => {

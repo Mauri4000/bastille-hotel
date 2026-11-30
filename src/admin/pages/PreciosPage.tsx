@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
-  TrendingUp, Users, Building2, Star, RefreshCw,
+  TrendingUp, Building2, Star, RefreshCw,
   BarChart2, Sliders, BedDouble, AlertTriangle, GraduationCap,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
