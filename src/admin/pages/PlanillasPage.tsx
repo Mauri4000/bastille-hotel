@@ -86,10 +86,6 @@ function fmtN(n: number) {
   return n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function daysInMonth(year: number, month: number) {
-  return new Date(year, month, 0).getDate();
-}
-
 // ── Quick calc ────────────────────────────────────────────────────────────────
 function calcQuick(f: QuickForm) {
   if (f.salaryType === 'fijo') {
