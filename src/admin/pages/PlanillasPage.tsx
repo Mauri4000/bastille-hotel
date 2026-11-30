@@ -3,7 +3,7 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import {
   ChevronLeft, ChevronRight, Plus, Pencil, Trash2,
-  X, Copy, Check, Clock, Sun,
+  X, Copy, Check, Sun, CheckCircle2,
 } from 'lucide-react';
 
 const MONTH_NAMES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
@@ -34,14 +34,23 @@ interface StaffMember {
 
 interface QuickForm {
   salaryType: 'fijo' | 'por_dia';
+  // Fijo
   monthlySalary: number;
   daysInMonth: number;
   daysWorked: number;
-  holidayDays: number;
-  hoursOwed: number;
-  dailyRate: number;
+  feriadoFijoWeekdayDays: number;
+  feriadoFijoSundayDays: number;
+  feriadoFijoSundayRate: number;
+  // Por día
+  rateWeekday: number;
+  daysSunday: number;
+  rateSunday: number;
+  feriadoWeekdayDays: number;
+  feriadoWeekdayRate: number;
+  feriadoSundayDays: number;
+  feriadoSundayRate: number;
+  // Common
   advances: number;
-  notes: string;
   status: 'pendiente' | 'pagado';
 }
 
@@ -86,83 +95,110 @@ function fmtN(n: number) {
   return n.toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// ── Quick calc ────────────────────────────────────────────────────────────────
+// ── Quick calc ─────────────────────────────────────────────────────────────────
 function calcQuick(f: QuickForm) {
   if (f.salaryType === 'fijo') {
     const dim = f.daysInMonth || 30;
     const dailyRate = f.monthlySalary / dim;
-    const holidayBonus = f.holidayDays * dailyRate;
-    const total = f.monthlySalary + holidayBonus;
+    const feriadoTotal = f.feriadoFijoWeekdayDays * dailyRate
+      + f.feriadoFijoSundayDays * (f.feriadoFijoSundayRate || dailyRate);
+    const total = f.monthlySalary + feriadoTotal;
     return { dailyRate, total, toPay: Math.max(0, total - f.advances) };
   } else {
-    const dailyRate = f.dailyRate;
-    // daysWorked already includes holiday days; each holiday gets +1× extra
-    const total = f.daysWorked * dailyRate + f.holidayDays * dailyRate;
-    return { dailyRate, total, toPay: Math.max(0, total - f.advances) };
+    const weekdayTotal  = f.daysWorked * f.rateWeekday;
+    const sundayTotal   = f.daysSunday * f.rateSunday;
+    const feriadoTotal  = f.feriadoWeekdayDays * f.feriadoWeekdayRate
+      + f.feriadoSundayDays * f.feriadoSundayRate;
+    const total = weekdayTotal + sundayTotal + feriadoTotal;
+    return { dailyRate: f.rateWeekday, total, toPay: Math.max(0, total - f.advances) };
   }
 }
 
-// ── Employee Card (module-level) ───────────────────────────────────────────────
-function EmployeeCard({ member, entry, onClick }: {
+// ── Employee Card ───────────────────────────────────────────────────────────────
+function EmployeeCard({ member, entry, cobroTurno, onToggleCobroTurno, onClick }: {
   member: StaffMember;
   entry: Entry | undefined;
+  cobroTurno: boolean;
+  onToggleCobroTurno: (e: React.MouseEvent) => void;
   onClick: () => void;
 }) {
   const st = GROUP_STYLES[member.group];
   const initials = member.name.slice(0, 2).toUpperCase();
 
   return (
-    <button
-      onClick={onClick}
-      className={`w-full text-left rounded-2xl border-2 ${st.border} ${st.bg} p-4 hover:shadow-md transition-all hover:scale-[1.02] active:scale-100`}
-    >
-      {/* Avatar + name */}
-      <div className="flex items-center gap-3 mb-3">
-        <div className={`w-10 h-10 rounded-xl ${st.avatar} flex items-center justify-center flex-shrink-0`}>
-          <span className="text-white font-bold text-sm">{initials}</span>
-        </div>
-        <div className="min-w-0">
-          <p className={`font-bold text-sm ${st.text}`}>{member.name}</p>
-          <p className="text-xs text-gray-500 truncate">{member.role}</p>
-        </div>
-      </div>
-
-      {/* Status */}
-      {entry ? (
-        <>
-          <div className="text-xs font-semibold text-gray-700 mb-1">
-            Bs. {fmtN(entry.total_to_pay)}
+    <div className="relative">
+      <button
+        onClick={onClick}
+        className={`w-full text-left rounded-2xl border-2 ${st.border} ${st.bg} p-4 hover:shadow-md transition-all hover:scale-[1.02] active:scale-100`}
+      >
+        {/* Cobro por turno tick */}
+        {cobroTurno && (
+          <div className="absolute top-2 right-2">
+            <CheckCircle2 size={18} className="text-green-500 fill-green-100" />
           </div>
+        )}
+
+        {/* Avatar + name */}
+        <div className="flex items-center gap-3 mb-3">
+          <div className={`w-10 h-10 rounded-xl ${st.avatar} flex items-center justify-center flex-shrink-0`}>
+            <span className="text-white font-bold text-sm">{initials}</span>
+          </div>
+          <div className="min-w-0">
+            <p className={`font-bold text-sm ${st.text}`}>{member.name}</p>
+            <p className="text-xs text-gray-500 truncate">{member.role}</p>
+          </div>
+        </div>
+
+        {/* Status */}
+        {entry ? (
+          <>
+            <div className="text-xs font-semibold text-gray-700 mb-1">
+              Bs. {fmtN(entry.total_to_pay)}
+            </div>
+            <div className="flex items-center justify-between">
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                entry.status === 'pagado'
+                  ? 'bg-green-100 text-green-700'
+                  : 'bg-amber-100 text-amber-700'
+              }`}>
+                {entry.status === 'pagado' ? '✓ Pagado' : 'Pendiente'}
+              </span>
+              <Pencil size={11} className="text-gray-400" />
+            </div>
+          </>
+        ) : (
           <div className="flex items-center justify-between">
-            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-              entry.status === 'pagado'
-                ? 'bg-green-100 text-green-700'
-                : 'bg-amber-100 text-amber-700'
-            }`}>
-              {entry.status === 'pagado' ? '✓ Pagado' : 'Pendiente'}
-            </span>
-            <Pencil size={11} className="text-gray-400" />
+            <span className="text-[10px] text-gray-400">Sin entrada este mes</span>
+            <Plus size={13} className={st.text} />
           </div>
-        </>
-      ) : (
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] text-gray-400">Sin entrada este mes</span>
-          <Plus size={13} className={st.text} />
-        </div>
-      )}
+        )}
 
-      {/* Holiday badge */}
-      {member.doubleHoliday && (
-        <div className="mt-2 flex items-center gap-1">
-          <Sun size={10} className="text-amber-500" />
-          <span className="text-[9px] text-amber-600 font-medium">Feriado × 2</span>
-        </div>
-      )}
-    </button>
+        {/* Holiday badge */}
+        {member.doubleHoliday && (
+          <div className="mt-2 flex items-center gap-1">
+            <Sun size={10} className="text-amber-500" />
+            <span className="text-[9px] text-amber-600 font-medium">Feriado × 2</span>
+          </div>
+        )}
+      </button>
+
+      {/* Cobro por turno toggle button */}
+      <button
+        onClick={onToggleCobroTurno}
+        title={cobroTurno ? 'Quitar cobro por turno' : 'Marcar: cobra por turno'}
+        className={`absolute bottom-3 right-3 p-1 rounded-lg transition-colors ${
+          cobroTurno
+            ? 'bg-green-500 text-white'
+            : 'bg-white/70 text-gray-400 hover:bg-green-100 hover:text-green-600 border border-gray-200'
+        }`}
+      >
+        <Check size={12} />
+      </button>
+    </div>
   );
 }
 
-// ── Quick Modal (module-level) ────────────────────────────────────────────────
+// ── Quick Modal ────────────────────────────────────────────────────────────────
 function QuickModal({ member, existing, year, month, onClose, onSave }: {
   member: StaffMember;
   existing: Entry | undefined;
@@ -180,24 +216,36 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         monthlySalary: existing.salary_type === 'por_mes' ? existing.rate_main * existing.days_main : (member.defaultRate ?? 0),
         daysInMonth: existing.days_main > 0 ? existing.days_main : 0,
         daysWorked: existing.days_main,
-        holidayDays: existing.days_extra,
-        hoursOwed: 0,
-        dailyRate: existing.salary_type === 'por_dia' ? existing.rate_main : 0,
+        feriadoFijoWeekdayDays: existing.salary_type === 'por_mes' ? existing.days_extra : 0,
+        feriadoFijoSundayDays: 0,
+        feriadoFijoSundayRate: 0,
+        rateWeekday: existing.salary_type === 'por_dia' ? existing.rate_main : 0,
+        daysSunday: existing.days_sunday,
+        rateSunday: existing.rate_sunday,
+        feriadoWeekdayDays: existing.salary_type === 'por_dia' ? existing.days_extra : 0,
+        feriadoWeekdayRate: existing.salary_type === 'por_dia' ? existing.rate_extra : 0,
+        feriadoSundayDays: 0,
+        feriadoSundayRate: 0,
         advances: existing.advances,
-        notes: existing.notes,
         status: existing.status,
       };
     }
     return {
       salaryType: member.defaultSalaryType === 'fijo' ? 'fijo' : 'por_dia',
       monthlySalary: member.defaultRate ?? 0,
-      daysInMonth: 0,  // Mauri llena cuántos días viene esa persona al mes
+      daysInMonth: 0,
       daysWorked: 0,
-      holidayDays: 0,
-      hoursOwed: 0,
-      dailyRate: member.defaultRate && member.defaultSalaryType !== 'fijo' ? member.defaultRate : 0,
+      feriadoFijoWeekdayDays: 0,
+      feriadoFijoSundayDays: 0,
+      feriadoFijoSundayRate: 0,
+      rateWeekday: member.defaultRate && member.defaultSalaryType !== 'fijo' ? member.defaultRate : 0,
+      daysSunday: 0,
+      rateSunday: 0,
+      feriadoWeekdayDays: 0,
+      feriadoWeekdayRate: 0,
+      feriadoSundayDays: 0,
+      feriadoSundayRate: 0,
       advances: 0,
-      notes: '',
       status: 'pendiente',
     };
   };
@@ -215,42 +263,35 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
 
   async function handleSave() {
     setSaving(true);
-    // Map QuickForm → Entry fields
     let entry: Omit<Entry, 'id'>;
     if (form.salaryType === 'fijo') {
       const dr = form.monthlySalary / (form.daysInMonth || 30);
+      const feriadoNote = form.feriadoFijoSundayDays > 0
+        ? `feriados_dom:${form.feriadoFijoSundayDays}@${form.feriadoFijoSundayRate}`
+        : '';
       entry = {
         year, month, ordering: 0,
-        name: member.name,
-        occupation: member.role,
+        name: member.name, occupation: member.role,
         salary_type: 'por_mes',
-        rate_main: dr,
-        days_main: form.daysInMonth || 30,
-        rate_sunday: 0, days_sunday: 0,
-        rate_extra: dr,
-        days_extra: form.holidayDays,
-        total_earned: total,
-        advances: form.advances,
-        total_to_pay: toPay,
-        notes: form.notes + (form.hoursOwed > 0 ? ` | ${form.hoursOwed}h debe` : ''),
-        status: form.status,
+        rate_main: dr, days_main: form.daysInMonth || 30,
+        rate_sunday: form.feriadoFijoSundayRate, days_sunday: form.feriadoFijoSundayDays,
+        rate_extra: dr, days_extra: form.feriadoFijoWeekdayDays,
+        total_earned: total, advances: form.advances, total_to_pay: toPay,
+        notes: feriadoNote, status: form.status,
       };
     } else {
+      const feriadoNote = form.feriadoSundayDays > 0
+        ? `feriados_dom:${form.feriadoSundayDays}@${form.feriadoSundayRate}`
+        : '';
       entry = {
         year, month, ordering: 0,
-        name: member.name,
-        occupation: member.role,
+        name: member.name, occupation: member.role,
         salary_type: 'por_dia',
-        rate_main: form.dailyRate,
-        days_main: form.daysWorked,
-        rate_sunday: 0, days_sunday: 0,
-        rate_extra: form.dailyRate,
-        days_extra: form.holidayDays,
-        total_earned: total,
-        advances: form.advances,
-        total_to_pay: toPay,
-        notes: form.notes + (form.hoursOwed > 0 ? ` | ${form.hoursOwed}h debe` : ''),
-        status: form.status,
+        rate_main: form.rateWeekday, days_main: form.daysWorked,
+        rate_sunday: form.rateSunday, days_sunday: form.daysSunday,
+        rate_extra: form.feriadoWeekdayRate, days_extra: form.feriadoWeekdayDays,
+        total_earned: total, advances: form.advances, total_to_pay: toPay,
+        notes: feriadoNote, status: form.status,
       };
     }
     onSave(entry, existing?.id);
@@ -269,25 +310,26 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
     lines.push('');
     if (form.salaryType === 'fijo') {
       lines.push(`📋 *Sueldo mensual fijo:* Bs. ${fmtN(form.monthlySalary)}`);
-      lines.push(`📅 *Pago por día:* Bs. ${fmtN(dailyRate)} (${form.daysInMonth} días del mes)`);
+      if (form.daysInMonth > 0) lines.push(`📅 *Pago por día:* Bs. ${fmtN(dailyRate)} (${form.daysInMonth} días del mes)`);
       if (form.daysWorked > 0) lines.push(`✅ *Turnos completados:* ${form.daysWorked}`);
-      if (form.holidayDays > 0) {
-        lines.push(`🎉 *Feriados (pago doble):* ${form.holidayDays} × Bs. ${fmtN(dailyRate)} = +Bs. ${fmtN(form.holidayDays * dailyRate)}`);
-      }
+      if (form.feriadoFijoWeekdayDays > 0)
+        lines.push(`🎉 *Feriados Lun-Sáb:* ${form.feriadoFijoWeekdayDays} × Bs. ${fmtN(dailyRate)} = +Bs. ${fmtN(form.feriadoFijoWeekdayDays * dailyRate)}`);
+      if (form.feriadoFijoSundayDays > 0)
+        lines.push(`🌞 *Feriados Domingo:* ${form.feriadoFijoSundayDays} × Bs. ${fmtN(form.feriadoFijoSundayRate)} = +Bs. ${fmtN(form.feriadoFijoSundayDays * form.feriadoFijoSundayRate)}`);
     } else {
-      lines.push(`📋 *Pago por día:* Bs. ${fmtN(form.dailyRate)}`);
-      lines.push(`✅ *Días / turnos:* ${form.daysWorked} días`);
-      if (form.holidayDays > 0) {
-        lines.push(`🎉 *Feriados (pago doble):* ${form.holidayDays} × Bs. ${fmtN(form.dailyRate)} extra`);
-      }
+      lines.push(`📋 *Bs. Lun-Sáb:* Bs. ${fmtN(form.rateWeekday)} × ${form.daysWorked} turnos = Bs. ${fmtN(form.daysWorked * form.rateWeekday)}`);
+      if (form.daysSunday > 0)
+        lines.push(`🌞 *Domingos:* Bs. ${fmtN(form.rateSunday)} × ${form.daysSunday} = Bs. ${fmtN(form.daysSunday * form.rateSunday)}`);
+      if (form.feriadoWeekdayDays > 0)
+        lines.push(`🎉 *Feriados Lun-Sáb:* ${form.feriadoWeekdayDays} × Bs. ${fmtN(form.feriadoWeekdayRate)} = +Bs. ${fmtN(form.feriadoWeekdayDays * form.feriadoWeekdayRate)}`);
+      if (form.feriadoSundayDays > 0)
+        lines.push(`🎉 *Feriados Domingo:* ${form.feriadoSundayDays} × Bs. ${fmtN(form.feriadoSundayRate)} = +Bs. ${fmtN(form.feriadoSundayDays * form.feriadoSundayRate)}`);
     }
-    if (form.hoursOwed > 0) lines.push(`⏱ *Horas a reponer:* ${form.hoursOwed} hs`);
     lines.push('');
     lines.push(`💰 *Total ganado:* Bs. ${fmtN(total)}`);
     if (form.advances > 0) lines.push(`➖ *Adelantos:* Bs. ${fmtN(form.advances)}`);
     lines.push('');
     lines.push(`✅ *Total a pagar: Bs. ${fmtN(toPay)}*`);
-    if (form.notes.trim()) lines.push('', `📝 ${form.notes.trim()}`);
     lines.push('', 'Por favor confirma si todo está correcto 🙏', '_Bastille Hotel_');
     return lines.join('\n');
   })();
@@ -315,7 +357,7 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         {/* Body */}
         <div className="overflow-y-auto flex-1 px-6 py-4 space-y-4">
 
-          {/* Salary type */}
+          {/* Salary type toggle */}
           <div>
             <label className={lbl}>Tipo de sueldo</label>
             <div className="flex gap-2">
@@ -332,26 +374,23 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
             </div>
           </div>
 
-          {/* Fijo mode */}
+          {/* ── Fijo mode ── */}
           {form.salaryType === 'fijo' && (
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={lbl}>Sueldo del mes (Bs.)</label>
                   <input className={num} type="number" step="50" value={form.monthlySalary || ''}
-                    onChange={e => set('monthlySalary', +e.target.value)}
-                    placeholder="ej. 950" />
+                    onChange={e => set('monthlySalary', +e.target.value)} placeholder="ej. 950" />
                 </div>
                 <div>
                   <label className={lbl}>Días que viene al mes</label>
                   <input className={num} type="number" value={form.daysInMonth || ''}
-                    onChange={e => set('daysInMonth', +e.target.value)}
-                    placeholder="ej. 22" />
+                    onChange={e => set('daysInMonth', +e.target.value)} placeholder="ej. 22" />
                   <p className="text-[10px] text-gray-400 mt-0.5">lun-vie ≈ 22 · fines de semana ≈ 8</p>
                 </div>
               </div>
 
-              {/* Daily rate info banner */}
               {form.monthlySalary > 0 && form.daysInMonth > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-center justify-between">
                   <div>
@@ -368,77 +407,111 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
                   <input className={num} type="number" value={form.daysWorked || ''}
                     onChange={e => set('daysWorked', +e.target.value)} />
                 </div>
-                <div>
-                  <label className={lbl}>
-                    Feriados trabajados
-                    {member.doubleHoliday && (
-                      <span className="ml-1 text-amber-500 font-normal">(× 2 ese día)</span>
-                    )}
-                  </label>
-                  <input className={num} type="number" value={form.holidayDays || ''}
-                    onChange={e => set('holidayDays', +e.target.value)} />
-                </div>
               </div>
 
-              {form.holidayDays > 0 && (
-                <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-2 text-xs text-green-700">
-                  <span className="font-semibold">Bonus feriados:</span>{' '}
-                  {form.holidayDays} feriado{form.holidayDays > 1 ? 's' : ''} × Bs. {fmtN(dailyRate)} = <span className="font-bold">+Bs. {fmtN(form.holidayDays * dailyRate)}</span>
+              {/* Feriados fijo */}
+              <div>
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Feriados trabajados</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className={lbl}>Cantidad Lun-Sáb</label>
+                    <input className={num} type="number" value={form.feriadoFijoWeekdayDays || ''}
+                      onChange={e => set('feriadoFijoWeekdayDays', +e.target.value)} placeholder="0" />
+                    {form.feriadoFijoWeekdayDays > 0 && (
+                      <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoFijoWeekdayDays * dailyRate)}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className={lbl}>Cantidad Domingo</label>
+                    <input className={num} type="number" value={form.feriadoFijoSundayDays || ''}
+                      onChange={e => set('feriadoFijoSundayDays', +e.target.value)} placeholder="0" />
+                  </div>
+                  {form.feriadoFijoSundayDays > 0 && (
+                    <div>
+                      <label className={lbl}>Bs. feriado domingo</label>
+                      <input className={num} type="number" step="10" value={form.feriadoFijoSundayRate || ''}
+                        onChange={e => set('feriadoFijoSundayRate', +e.target.value)} placeholder="0" />
+                      {form.feriadoFijoSundayRate > 0 && (
+                        <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoFijoSundayDays * form.feriadoFijoSundayRate)}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </>
           )}
 
-          {/* Por día mode */}
+          {/* ── Por día mode ── */}
           {form.salaryType === 'por_dia' && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={lbl}>Bs. por día</label>
-                <input className={num} type="number" step="10" value={form.dailyRate || ''}
-                  onChange={e => set('dailyRate', +e.target.value)} />
-              </div>
-              <div>
-                <label className={lbl}>Días / turnos trabajados</label>
-                <input className={num} type="number" value={form.daysWorked || ''}
-                  onChange={e => set('daysWorked', +e.target.value)} />
-              </div>
-              <div>
-                <label className={lbl}>Feriados (pago doble)</label>
-                <input className={num} type="number" value={form.holidayDays || ''}
-                  onChange={e => set('holidayDays', +e.target.value)} />
-              </div>
-              {form.holidayDays > 0 && (
-                <div className="bg-green-50 border border-green-200 rounded-xl px-3 py-2 text-xs text-green-700 flex items-center">
-                  <span>+Bs. <strong>{fmtN(form.holidayDays * form.dailyRate)}</strong> por feriados</span>
+            <>
+              {/* Lun-Sáb */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={lbl}>Bs. Lunes a Sábado</label>
+                  <input className={num} type="number" step="10" value={form.rateWeekday || ''}
+                    onChange={e => set('rateWeekday', +e.target.value)} placeholder="ej. 100" />
                 </div>
-              )}
-            </div>
+                <div>
+                  <label className={lbl}>Turnos trabajados</label>
+                  <input className={num} type="number" value={form.daysWorked || ''}
+                    onChange={e => set('daysWorked', +e.target.value)} placeholder="0" />
+                </div>
+              </div>
+
+              {/* Domingo */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={lbl}>Bs. Domingo</label>
+                  <input className={num} type="number" step="10" value={form.rateSunday || ''}
+                    onChange={e => set('rateSunday', +e.target.value)} placeholder="ej. 150" />
+                </div>
+                <div>
+                  <label className={lbl}>Días domingo trabajados</label>
+                  <input className={num} type="number" value={form.daysSunday || ''}
+                    onChange={e => set('daysSunday', +e.target.value)} placeholder="0" />
+                </div>
+              </div>
+
+              {/* Feriados */}
+              <div>
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Feriados trabajados</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className={lbl}>Bs. Feriado Lun-Sáb</label>
+                    <input className={num} type="number" step="10" value={form.feriadoWeekdayRate || ''}
+                      onChange={e => set('feriadoWeekdayRate', +e.target.value)} placeholder="0" />
+                  </div>
+                  <div>
+                    <label className={lbl}>Cantidad Lun-Sáb</label>
+                    <input className={num} type="number" value={form.feriadoWeekdayDays || ''}
+                      onChange={e => set('feriadoWeekdayDays', +e.target.value)} placeholder="0" />
+                    {form.feriadoWeekdayDays > 0 && form.feriadoWeekdayRate > 0 && (
+                      <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoWeekdayDays * form.feriadoWeekdayRate)}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className={lbl}>Bs. Feriado Domingo</label>
+                    <input className={num} type="number" step="10" value={form.feriadoSundayRate || ''}
+                      onChange={e => set('feriadoSundayRate', +e.target.value)} placeholder="0" />
+                  </div>
+                  <div>
+                    <label className={lbl}>Cantidad Domingo</label>
+                    <input className={num} type="number" value={form.feriadoSundayDays || ''}
+                      onChange={e => set('feriadoSundayDays', +e.target.value)} placeholder="0" />
+                    {form.feriadoSundayDays > 0 && form.feriadoSundayRate > 0 && (
+                      <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoSundayDays * form.feriadoSundayRate)}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
           )}
 
-          {/* Hours owed */}
+          {/* Adelantos */}
           <div>
-            <label className={`${lbl} flex items-center gap-1`}>
-              <Clock size={11} className="text-gray-400" />
-              Horas que debe (a reponer)
-            </label>
-            <input className={num} type="number" step="0.5" value={form.hoursOwed || ''}
-              onChange={e => set('hoursOwed', +e.target.value)}
-              placeholder="0" />
-          </div>
-
-          {/* Advances + Notes */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className={lbl}>Adelantos (Bs.)</label>
-              <input className={num} type="number" step="50" value={form.advances || ''}
-                onChange={e => set('advances', +e.target.value)} />
-            </div>
-            <div>
-              <label className={lbl}>Notas</label>
-              <input className={inp} value={form.notes}
-                onChange={e => set('notes', e.target.value)}
-                placeholder="ej. faltó 1 día..." />
-            </div>
+            <label className={lbl}>Adelantos (Bs.)</label>
+            <input className={num} type="number" step="50" value={form.advances || ''}
+              onChange={e => set('advances', +e.target.value)} />
           </div>
 
           {/* Total panel */}
@@ -478,7 +551,7 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
             </div>
           </div>
 
-          {/* WhatsApp preview */}
+          {/* WhatsApp */}
           <div>
             <div className="bg-[#075e54] rounded-t-xl px-4 py-2.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -486,23 +559,17 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
                 <span className="text-white text-sm font-semibold">Mensaje WhatsApp</span>
               </div>
               <button onClick={() => {
-                const txt = textareaRef.current?.value ?? '';
-                navigator.clipboard.writeText(txt).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
+                navigator.clipboard.writeText(textareaRef.current?.value ?? '').then(() => {
+                  setCopied(true); setTimeout(() => setCopied(false), 2000);
                 });
               }} className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors">
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? 'Copiado ✓' : 'Copiar'}
               </button>
             </div>
-            <textarea
-              ref={textareaRef}
-              readOnly
-              rows={10}
+            <textarea ref={textareaRef} readOnly rows={10}
               className="w-full bg-[#ece5dd] text-gray-800 text-xs px-4 py-3 rounded-b-xl font-mono resize-none focus:outline-none leading-relaxed"
-              value={waMsg}
-            />
+              value={waMsg} />
           </div>
         </div>
 
@@ -522,7 +589,7 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
   );
 }
 
-// ── Full Entry Modal (kept for "+ Nueva entrada") ─────────────────────────────
+// ── Full Entry Modal ───────────────────────────────────────────────────────────
 const emptyEntry = (): Omit<Entry, 'id'> => ({
   year: new Date().getFullYear(), month: new Date().getMonth() + 1,
   ordering: 0, name: '', occupation: '', salary_type: 'por_dia',
@@ -593,7 +660,7 @@ function EntryModal({ entry, onClose, onSave }: {
           </div>
           <div className="bg-gray-50 rounded-xl p-4 space-y-3">
             {[
-              { rk: 'rate_main' as const, dk: 'days_main' as const, label: form.salary_type === 'por_dia' ? 'Bs. por día' : 'Salario mensual' },
+              { rk: 'rate_main' as const, dk: 'days_main' as const, label: form.salary_type === 'por_dia' ? 'Bs. por día (lun-sáb)' : 'Salario mensual' },
               { rk: 'rate_sunday' as const, dk: 'days_sunday' as const, label: 'Bs. domingos' },
               { rk: 'rate_extra' as const, dk: 'days_extra' as const, label: 'Bs. feriados' },
             ].map(({ rk, dk, label }) => (
@@ -717,8 +784,28 @@ export default function PlanillasPage() {
   const [modal, setModal]   = useState<Partial<Entry> | null | false>(false);
   const [quickMember, setQuickMember] = useState<StaffMember | null>(null);
   const [delId, setDelId]   = useState<string | null>(null);
+  // "Cobra por turno" state — stored in localStorage per month
+  const cobroKey = `planillas_cobro_${year}_${month}`;
+  const [cobroMap, setCobroMap] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem(cobroKey) ?? '{}'); } catch { return {}; }
+  });
 
-  if (profile?.role !== 'admin') {
+  // Reload cobro state when month/year changes
+  useEffect(() => {
+    try { setCobroMap(JSON.parse(localStorage.getItem(cobroKey) ?? '{}')); } catch { setCobroMap({}); }
+  }, [year, month]); // eslint-disable-line
+
+  function toggleCobro(key: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    setCobroMap(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem(cobroKey, JSON.stringify(next));
+      return next;
+    });
+  }
+
+  const role = profile?.role;
+  if (role !== 'admin' && role !== 'owner') {
     return <div className="flex items-center justify-center h-64 text-gray-400">Sin acceso</div>;
   }
 
@@ -764,12 +851,10 @@ export default function PlanillasPage() {
   const totalAdelantos = entries.reduce((s, e) => s + e.advances, 0);
   const totalAPagar    = entries.reduce((s, e) => s + e.total_to_pay, 0);
 
-  // Map staff member name → entry
   function entryFor(member: StaffMember) {
     return entries.find(e => e.name.trim().toLowerCase() === member.name.trim().toLowerCase());
   }
 
-  // Group staff for display
   const groups: { group: Group; members: StaffMember[] }[] = [
     { group: 'recepcion', members: STAFF.filter(s => s.group === 'recepcion') },
     { group: 'camarera',  members: STAFF.filter(s => s.group === 'camarera') },
@@ -803,7 +888,7 @@ export default function PlanillasPage() {
         </div>
       </div>
 
-      {/* Summary cards */}
+      {/* Summary */}
       <div className="grid grid-cols-3 gap-4">
         <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4">
           <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Total Sueldos</p>
@@ -819,7 +904,7 @@ export default function PlanillasPage() {
         </div>
       </div>
 
-      {/* ── Employee cards ── */}
+      {/* Employee cards */}
       <div className="space-y-4">
         {groups.map(({ group, members }) => {
           const st = GROUP_STYLES[group];
@@ -835,6 +920,8 @@ export default function PlanillasPage() {
                     key={member.key}
                     member={member}
                     entry={entryFor(member)}
+                    cobroTurno={!!cobroMap[member.key]}
+                    onToggleCobroTurno={(e) => toggleCobro(member.key, e)}
                     onClick={() => setQuickMember(member)}
                   />
                 ))}
@@ -844,7 +931,7 @@ export default function PlanillasPage() {
         })}
       </div>
 
-      {/* ── Entries table ── */}
+      {/* Entries table */}
       {!loading && entries.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="px-4 py-3 border-b border-gray-100">
@@ -863,7 +950,6 @@ export default function PlanillasPage() {
                   <th className={`${th} text-right`}>Adelantos</th>
                   <th className={`${th} text-right`}>Total a Pagar</th>
                   <th className={`${th} text-center`}>Estado</th>
-                  <th className={th}>Notas</th>
                   <th className={th}></th>
                 </tr>
               </thead>
@@ -886,7 +972,6 @@ export default function PlanillasPage() {
                         {e.status === 'pagado' ? '✓ Pagado' : 'Pendiente'}
                       </button>
                     </td>
-                    <td className={`${td} text-gray-400 text-xs max-w-[160px] truncate`}>{e.notes || '—'}</td>
                     <td className={td}>
                       <div className="flex items-center gap-1">
                         <button onClick={() => setModal(e)} className="p-1.5 hover:bg-gray-100 rounded-lg text-gray-400 hover:text-blue-500">
@@ -911,7 +996,7 @@ export default function PlanillasPage() {
                   <td className={`${td} text-center text-xs text-gray-400`}>
                     {entries.filter(e => e.status === 'pagado').length}/{entries.length} pagados
                   </td>
-                  <td colSpan={2} />
+                  <td />
                 </tr>
               </tfoot>
             </table>
@@ -930,8 +1015,7 @@ export default function PlanillasPage() {
         <QuickModal
           member={quickMember}
           existing={entryFor(quickMember)}
-          year={year}
-          month={month}
+          year={year} month={month}
           onClose={() => setQuickMember(null)}
           onSave={handleSave}
         />
