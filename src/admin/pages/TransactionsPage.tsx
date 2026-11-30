@@ -163,6 +163,7 @@ export default function TransactionsPage() {
 
   const isAdmin = profile?.role === 'admin';
   const isLizz  = profile?.name?.toLowerCase() === 'lizz';
+  const isOwner = profile?.email === 'mauridav377@gmail.com';
   const canSeeAllTab = isAdmin && !isLizz;
   const [activeTab, setActiveTab] = useState<Tab>('mayor');
   const tableBodyRef = useRef<HTMLTableSectionElement>(null);
@@ -893,8 +894,8 @@ export default function TransactionsPage() {
           ))}
         </div>
 
-        {/* Summary cards — only on "Todos" tab */}
-        {activeTab === 'all' && (
+        {/* Summary cards — only on "Todos" tab, owner only */}
+        {activeTab === 'all' && isOwner && (
           <div className="grid grid-cols-3 gap-4">
             <div className="bg-white rounded-xl p-4 border border-gray-100 shadow-sm">
               <div className="flex items-center gap-2 mb-2">
@@ -922,8 +923,8 @@ export default function TransactionsPage() {
           </div>
         )}
 
-        {/* Per-caja monthly balances — only on "Todos" tab */}
-        {activeTab === 'all' && (
+        {/* Per-caja monthly balances — only on "Todos" tab, owner only */}
+        {activeTab === 'all' && isOwner && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             {CAJAS.map(caja => {
               const bal = monthBalances[caja];
@@ -1060,17 +1061,19 @@ export default function TransactionsPage() {
           </div>
         )}
 
-        {/* Balance card — all tabs */}
-        <div className="flex justify-center">
-          <div className="bg-white rounded-2xl px-4 sm:px-12 py-4 sm:py-5 border border-gray-100 shadow-sm text-center w-full max-w-md">
-            <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">
-              {activeTab === 'bnb' ? `BNB Mauri · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_eg' ? `Egresos BNB · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_personal' ? `Personal BNB · ${MONTH_NAMES[month]} ${year}` : `Balance ${MONTH_NAMES[month]} ${year}`}
-            </p>
-            <p className={`text-3xl sm:text-5xl font-bold tracking-tight ${balance >= 0 ? 'text-gray-900' : 'text-red-500'}`}>
-              {balance < 0 && '−'}Bs. {fmt(Math.abs(balance))}
-            </p>
+        {/* Balance card — owner only */}
+        {isOwner && (
+          <div className="flex justify-center">
+            <div className="bg-white rounded-2xl px-4 sm:px-12 py-4 sm:py-5 border border-gray-100 shadow-sm text-center w-full max-w-md">
+              <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">
+                {activeTab === 'bnb' ? `BNB Mauri · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_eg' ? `Egresos BNB · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_personal' ? `Personal BNB · ${MONTH_NAMES[month]} ${year}` : `Balance ${MONTH_NAMES[month]} ${year}`}
+              </p>
+              <p className={`text-3xl sm:text-5xl font-bold tracking-tight ${balance >= 0 ? 'text-gray-900' : 'text-red-500'}`}>
+                {balance < 0 && '−'}Bs. {fmt(Math.abs(balance))}
+              </p>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Filters + Table — hidden on 'all' (resumen) tab */}
@@ -1154,7 +1157,7 @@ export default function TransactionsPage() {
                       <th className={`${thCls} text-left`}>Responsable</th>
                       <th className={`${thCls} text-right`}>Ingreso</th>
                       <th className={`${thCls} text-right`}>Egreso</th>
-                      <th className={`${thCls} text-right`}>Saldo</th>
+                      {isOwner && <th className={`${thCls} text-right`}>Saldo</th>}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-right`}>Ingreso QR/Tarjeta</th>}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-center`}>Tarj/QR</th>}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-left`}>Habitación</th>}
@@ -1191,15 +1194,17 @@ export default function TransactionsPage() {
                               : <span className="text-gray-300">—</span>
                             }
                           </td>
-                          {/* Saldo: shift-ref rows show their own amount as reference; others show running balance */}
-                          <td className={`${tdCls} text-right font-bold text-xs`}>
-                            {isShiftRef(t)
-                              ? <span className="text-red-400 italic">Bs. {fmt(t.amount)}</span>
-                              : (t.caja === 'CUENTA BNB' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal') || t.caja === 'TARJETA'
-                                ? <span className="text-gray-300">—</span>
-                                : <span className={saldo >= 0 ? 'text-gray-800' : 'text-red-600'}>{saldo >= 0 ? '' : '−'}Bs. {fmt(Math.abs(saldo))}</span>
-                            }
-                          </td>
+                          {/* Saldo: owner only */}
+                          {isOwner && (
+                            <td className={`${tdCls} text-right font-bold text-xs`}>
+                              {isShiftRef(t)
+                                ? <span className="text-red-400 italic">Bs. {fmt(t.amount)}</span>
+                                : (t.caja === 'CUENTA BNB' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal') || t.caja === 'TARJETA'
+                                  ? <span className="text-gray-300">—</span>
+                                  : <span className={saldo >= 0 ? 'text-gray-800' : 'text-red-600'}>{saldo >= 0 ? '' : '−'}Bs. {fmt(Math.abs(saldo))}</span>
+                              }
+                            </td>
+                          )}
                           {/* Ingreso QR/Tarjeta (mayor + all tabs only) */}
                           {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && (
                             <td className={`${tdCls} text-right font-semibold text-indigo-600`}>
@@ -1309,9 +1314,11 @@ export default function TransactionsPage() {
                       <td className="px-3 py-2.5 text-right font-bold text-red-500 text-sm border-r border-gray-200">
                         Bs. {fmt(totalExpense)}
                       </td>
-                      <td className={`px-3 py-2.5 text-right font-bold text-sm border-r border-gray-200 ${balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
-                        {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
-                      </td>
+                      {isOwner && (
+                        <td className={`px-3 py-2.5 text-right font-bold text-sm border-r border-gray-200 ${balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                          {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
+                        </td>
+                      )}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isAdmin && (
                         <td className="px-3 py-2.5 text-right font-bold text-indigo-600 text-sm border-r border-gray-200">
                           Bs. {fmt(filtered.filter(t => (t.caja === 'CUENTA BNB' || t.caja === 'TARJETA') && t.type === 'ingreso').reduce((s, t) => s + t.amount, 0))}

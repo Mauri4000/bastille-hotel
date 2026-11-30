@@ -132,6 +132,7 @@ export default function ReportesPage() {
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
   const isLizz  = profile?.name?.toLowerCase() === 'lizz';
+  const isOwner = profile?.email === 'mauridav377@gmail.com';
   const [fromDate,  setFromDate]  = useState(mondayStr());
   const [toDate,    setToDate]    = useState(todayStr());
   const [rows,      setRows]      = useState<GuestRow[] | null>(null);
@@ -1927,8 +1928,8 @@ ${mktTop3.map((p:any,i:number)=>`<div class="top3-card" style="border-top-color:
         </div>
       </div>
 
-      {/* ── Reporte Familiar — admin only ────────────────────────────────────── */}
-      {isAdmin && !isLizz && <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
+      {/* ── Reporte Familiar — owner only ────────────────────────────────────── */}
+      {isOwner && <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
         <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-100">
           <div className="w-9 h-9 rounded-lg bg-amber-50 flex items-center justify-center">
             <FileText size={18} className="text-amber-600" />
