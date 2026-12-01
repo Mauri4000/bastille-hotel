@@ -1060,8 +1060,8 @@ export default function TransactionsPage() {
           </div>
         )}
 
-        {/* Balance card — owner only */}
-        {isOwner && (
+        {/* Balance card — owner sees all tabs; others only see their active caja */}
+        {(isOwner || activeTab !== 'all') && (
           <div className="flex justify-center">
             <div className="bg-white rounded-2xl px-4 sm:px-12 py-4 sm:py-5 border border-gray-100 shadow-sm text-center w-full max-w-md">
               <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">
