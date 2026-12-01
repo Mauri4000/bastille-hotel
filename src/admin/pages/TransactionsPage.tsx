@@ -35,6 +35,8 @@ interface BnbRow {
   manualCategory: string;
   needsReview: boolean;
   possibleDuplicate?: string; // description of matching manual entry
+  learnedHint?: string;       // hint from historical categorization
+  alreadyInSystem?: boolean;  // same amount+date already exists in system egresos
 }
 
 // Keyword → category map. Keywords are lowercase, matched against the referencia field.
@@ -60,8 +62,8 @@ const BNB_CAT_MAP: Array<{ kw: string[]; cat: string }> = [
   { kw: ['camarera', 'adelanto', 'sueldo', 'salario', 'jornal', 'pago trabaj', 'brayan', 'romina'], cat: 'B05-SUELDOS Y SALARIOS' },
   // Publicidad
   { kw: ['publicidad', 'facebook', 'meta', 'google', 'instagram', 'marketing', 'anuncio'], cat: 'B07-PUBLICIDAD Y MARKETING' },
-  // Gastos varios
-  { kw: ['gastos var', 'varios', 'miscelaneo'], cat: 'B08-GASTOS VARIOS' },
+  // Gastos varios — 'varios' excluido: evita categorizar QR con descripción genérica
+  { kw: ['gastos var', 'miscelaneo'], cat: 'B08-GASTOS VARIOS' },
   // Refrigerios personal
   { kw: ['refriger', 'snack person', 'almuerzo pers'], cat: 'B10-REFRIGERIOS AL PERSONAL' },
   // Suministros vitrinas
@@ -436,7 +438,53 @@ export default function TransactionsPage() {
         return { ...r, possibleDuplicate: match ? `${match.description} (${match.caja} · Bs. ${match.amount})` : undefined };
       });
 
-      setBnbRows(withFlags);
+      // ── Learn from history: build nombreDestino → {category, lastDate} map ──
+      const { data: historyTxs } = await supabase
+        .from('transactions')
+        .select('description, category, date')
+        .eq('caja', 'CUENTA BNB')
+        .eq('type', 'egreso')
+        .not('category', 'is', null)
+        .order('date', { ascending: false });
+
+      // description format: "REFERENCIA — NOMBRE DESTINO"
+      const learnedMap = new Map<string, { cat: string; date: string }>();
+      for (const t of (historyTxs ?? [])) {
+        const parts = (t.description ?? '').split(' — ');
+        const nombre = parts.slice(1).join(' — ').trim().toLowerCase();
+        if (nombre && t.category && !learnedMap.has(nombre)) {
+          learnedMap.set(nombre, { cat: t.category, date: t.date });
+        }
+      }
+
+      const withFlagsAndHints = withFlags.map(r => {
+        const key = (r.nombreDestino ?? '').trim().toLowerCase();
+        const learned = key ? learnedMap.get(key) : undefined;
+        if (learned && !r.category) {
+          // Auto-categorize from history
+          return { ...r, category: learned.cat, needsReview: false, learnedHint: `Categorizado antes el ${learned.date}` };
+        }
+        if (learned && r.category !== learned.cat) {
+          // Has keyword match but history says different — keep keyword but show hint
+          return { ...r, learnedHint: `Antes: ${learned.cat} (${learned.date})` };
+        }
+        return r;
+      });
+
+      // Detect rows already manually entered in the system (same amount + same date)
+      const withDupCheck = withFlagsAndHints.map(r => {
+        const isoDate = toIsoDate(r.fecha);
+        const amount  = Math.round(r.monto * 100) / 100;
+        const dup = transactions.some(t =>
+          t.type === 'egreso' &&
+          t.caja === 'CUENTA BNB' &&
+          Math.round(t.amount * 100) / 100 === amount &&
+          (t.date ?? '').slice(0, 10) === isoDate
+        );
+        return dup ? { ...r, alreadyInSystem: true } : r;
+      });
+
+      setBnbRows(withDupCheck);
       setBnbError('');
       setBnbModalOpen(true);
     } catch {
@@ -449,13 +497,15 @@ export default function TransactionsPage() {
     const activeRows = cutoff
       ? bnbRows.filter(r => `${r.fecha}T${r.hora || '00:00'}` > cutoff)
       : bnbRows;
-    const unresolved = activeRows.filter(r => r.needsReview && !r.manualCategory);
-    if (unresolved.length) {
-      setBnbError(`Faltan ${unresolved.length} categoría(s) marcadas en rojo.`);
+    // Skip rows without category instead of blocking — user can categorize later
+    const toImport = activeRows.filter(r => r.manualCategory || (!r.needsReview && r.category));
+    const skipped  = activeRows.length - toImport.length;
+    if (toImport.length === 0) {
+      setBnbError('No hay movimientos con categoría para importar. Asigna al menos una.');
       return;
     }
     setBnbImporting(true); setBnbError('');
-    const payload = activeRows.map(r => ({
+    const payload = toImport.map(r => ({
       date:           r.fecha,
       time:           r.hora || null,
       description:    r.referencia + (r.nombreDestino ? ` — ${r.nombreDestino}` : ''),
@@ -470,16 +520,38 @@ export default function TransactionsPage() {
     setBnbImporting(false);
     if (error) { setBnbError('Error al importar: ' + error.message); return; }
     logActivity(profile?.id, profile?.name, 'Importación BNB', 'transaction', undefined, `${payload.length} egresos importados`);
-    setBnbModalOpen(false);
-    setBnbRows([]);
     fetchData();
+    if (skipped > 0) {
+      // Stay open so user sees which ones were skipped; show warning
+      setBnbError(`✅ ${payload.length} importados. ⚠️ ${skipped} sin categoría omitidos — ponles categoría y vuelve a importar.`);
+      // Remove already-imported rows from the list
+      setBnbRows(prev => prev.filter(r => !r.manualCategory && r.needsReview));
+    } else {
+      setBnbModalOpen(false);
+      setBnbRows([]);
+    }
   }
 
   // ── BNB import state ──
-  const [bnbRows,        setBnbRows]        = useState<BnbRow[]>([]);
-  const [bnbModalOpen,   setBnbModalOpen]   = useState(false);
+  const BNB_DRAFT_KEY = 'bnb_pending_rows';
+  const [bnbRows,        setBnbRowsRaw]     = useState<BnbRow[]>(() => {
+    try { const s = localStorage.getItem(BNB_DRAFT_KEY); return s ? JSON.parse(s) : []; } catch { return []; }
+  });
+  function setBnbRows(rows: BnbRow[] | ((prev: BnbRow[]) => BnbRow[])) {
+    setBnbRowsRaw(prev => {
+      const next = typeof rows === 'function' ? rows(prev) : rows;
+      if (next.length > 0) localStorage.setItem(BNB_DRAFT_KEY, JSON.stringify(next));
+      else localStorage.removeItem(BNB_DRAFT_KEY);
+      return next;
+    });
+  }
+  const [bnbModalOpen,   setBnbModalOpen]   = useState(() => {
+    try { const s = localStorage.getItem(BNB_DRAFT_KEY); return s ? JSON.parse(s).length > 0 : false; } catch { return false; }
+  });
   const [bnbImporting,   setBnbImporting]   = useState(false);
-  const [bnbError,       setBnbError]       = useState('');
+  const [bnbError,       setBnbError]       = useState(() => {
+    try { const s = localStorage.getItem(BNB_DRAFT_KEY); return s && JSON.parse(s).length > 0 ? '⚠️ Tienes movimientos pendientes de sesiones anteriores.' : ''; } catch { return ''; }
+  });
   const [bnbFromDate,    setBnbFromDate]    = useState('');   // YYYY-MM-DD
   const [bnbFromTime,    setBnbFromTime]    = useState('');   // HH:MM
   const bnbFileRef = useRef<HTMLInputElement>(null);
@@ -490,17 +562,104 @@ export default function TransactionsPage() {
   const [bnbIngresosRows,    setBnbIngresosRows]    = useState<BnbCreditRow[]>([]);
   const [bnbIngresosError,   setBnbIngresosError]   = useState('');
   const [bnbSaldoInicial,    setBnbSaldoInicial]    = useState('');
+  const [bnbSaldoManual,     setBnbSaldoManual]     = useState(false); // true when user has overridden auto-detected saldo
   const [bnbShowDiff,        setBnbShowDiff]        = useState(false);
-  const bnbIngresosRef = useRef<HTMLInputElement>(null);
+  // ── Combined BNB verify (ingresos + egresos from same file) ──
+  interface BnbDebitRow { fecha: string; hora: string; detalle: string; monto: number; }
+  interface EgrAnalysisRow { fecha: string; hora: string; detalle: string; monto: number; status: 'ok' | 'date_diff' | 'missing'; sysDate: string; sysDesc: string; }
+  interface EgrSurplusRow  { id: string; date: string; description: string; amount: number; isDuplicate: boolean; sibling?: { id: string; description: string; date: string }; }
+  const [bnbEgresosTotal,     setBnbEgresosTotal]     = useState<number | null>(null);
+  const [bnbEgresosRows,      setBnbEgresosRows]      = useState<BnbDebitRow[]>([]);
+  const [bnbEgresosError,     setBnbEgresosError]     = useState('');
+  const [bnbEgrModalOpen,     setBnbEgrModalOpen]     = useState(false);
+  const [bnbEgrAnalysis,      setBnbEgrAnalysis]      = useState<{ rows: EgrAnalysisRow[]; surplus: EgrSurplusRow[] } | null>(null);
+  const [bnbEgrDeleteIds,     setBnbEgrDeleteIds]     = useState<Set<string>>(new Set());
+  const [bnbEgrDeleting,      setBnbEgrDeleting]      = useState(false);
+  const bnbEgresosRef = useRef<HTMLInputElement>(null);
+  // Adjustment ingreso to close the BNB ingresos difference
+  const [bnbAdjForm, setBnbAdjForm] = useState<{ open: boolean; desc: string; cat: string; saving: boolean } | null>(null);
 
-  function handleBnbIngresosFile(e: React.ChangeEvent<HTMLInputElement>) {
+  // Auto-detect saldo inicial BNB from "SALDO DEL MES ANTERIOR" transaction
+  useEffect(() => {
+    if (bnbSaldoManual) return;
+    const prevMonthName = new Date(year, month - 1, 1)
+      .toLocaleString('es-ES', { month: 'long' })
+      .toUpperCase();
+    const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+    const saldoTx = transactions.find(t =>
+      t.caja === 'CUENTA BNB' &&
+      t.type === 'ingreso' &&
+      (t.date ?? '').startsWith(prefix) &&
+      (
+        (t.category ?? '').toUpperCase().includes('SALDO') ||
+        (t.description ?? '').toUpperCase().includes('SALDO') ||
+        (t.description ?? '').toUpperCase().includes(prevMonthName)
+      )
+    );
+    if (saldoTx) setBnbSaldoInicial(String(saldoTx.amount));
+  }, [transactions, year, month, bnbSaldoManual]);
+
+  function toIsoDate(fecha: string): string {
+    // Handles DD/MM/YYYY or D/M/YYYY (with or without leading zeros)
+    const parts = (fecha ?? '').split('/');
+    if (parts.length !== 3) return '';
+    const day  = parts[0].padStart(2, '0');
+    const mon  = parts[1].padStart(2, '0');
+    const year = parts[2].length === 2 ? `20${parts[2]}` : parts[2];
+    return `${year}-${mon}-${day}`;
+  }
+
+  function computeEgrAnalysis() {
+    // Always use all BNB egresos from transactions, regardless of active tab
+    const sysPool = transactions
+      .filter(t => t.type === 'egreso' && t.caja === 'CUENTA BNB')
+      .map(t => ({ id: t.id, amount: Math.round(t.amount * 100) / 100, date: t.date ?? '', description: t.description ?? '', used: false }));
+
+    // Two-pass: exact (amount + date) first, then amount-only for leftovers
+    const pending = bnbEgresosRows.map(r => ({
+      ...r,
+      amount:  Math.round(r.monto * 100) / 100,
+      isoDate: toIsoDate(r.fecha),
+      status:  'missing' as 'ok' | 'date_diff' | 'missing',
+      sysDate: '',
+      sysDesc: '',
+    }));
+
+    // Pass 1 — exact match
+    for (const row of pending) {
+      if (row.status !== 'missing') continue;
+      const idx = sysPool.findIndex(s => !s.used && s.amount === row.amount && s.date === row.isoDate);
+      if (idx !== -1) { sysPool[idx].used = true; row.status = 'ok'; row.sysDate = sysPool[idx].date; row.sysDesc = sysPool[idx].description; }
+    }
+    // Pass 2 — amount-only for still-unmatched
+    for (const row of pending) {
+      if (row.status !== 'missing') continue;
+      const idx = sysPool.findIndex(s => !s.used && s.amount === row.amount);
+      if (idx !== -1) { sysPool[idx].used = true; row.status = 'date_diff'; row.sysDate = sysPool[idx].date; row.sysDesc = sysPool[idx].description; }
+    }
+
+    const rows: EgrAnalysisRow[]    = pending.map(({ amount: _a, isoDate: _i, ...rest }) => rest as EgrAnalysisRow);
+    // A surplus entry is a "duplicate" if the Excel has at least one row with the same amount
+    const excelAmounts = new Set(pending.map(p => p.amount));
+    const usedPool     = sysPool.filter(s => s.used);
+    const surplus: EgrSurplusRow[] = sysPool.filter(s => !s.used).map(s => {
+      const isDuplicate = excelAmounts.has(s.amount);
+      const sibling     = isDuplicate ? usedPool.find(u => u.amount === s.amount) : undefined;
+      return {
+        id: s.id, date: s.date, description: s.description, amount: s.amount, isDuplicate,
+        sibling: sibling ? { id: sibling.id, description: sibling.description, date: sibling.date } : undefined,
+      };
+    });
+    setBnbEgrAnalysis({ rows, surplus });
+    setBnbEgrModalOpen(true);
+  }
+
+  function handleBnbVerifyFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setBnbIngresosError('');
-    setBnbIngresosTotal(null);
-    setBnbIngresosRows([]);
-    setBnbShowDiff(false);
+    setBnbIngresosError(''); setBnbIngresosTotal(null); setBnbIngresosRows([]); setBnbShowDiff(false);
+    setBnbEgresosError('');  setBnbEgresosTotal(null);  setBnbEgresosRows([]);  setBnbEgrAnalysis(null);
     const reader = new FileReader();
     reader.onload = ev => {
       try {
@@ -508,37 +667,55 @@ export default function TransactionsPage() {
         const wb = XLSX.read(ab, { type: 'array', cellDates: true });
         const ws = wb.Sheets[wb.SheetNames[0]];
         const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: false, dateNF: 'DD/MM/YYYY' }) as unknown[][];
-
         let headerIdx = 0;
         for (let i = 0; i < Math.min(6, raw.length); i++) {
           if ((raw[i]?.filter(c => String(c ?? '').trim()).length ?? 0) > 3) { headerIdx = i; break; }
         }
-        const headers = (raw[headerIdx] ?? []).map(c => String(c ?? '').toLowerCase().trim());
+        const headers    = (raw[headerIdx] ?? []).map(c => String(c ?? '').toLowerCase().trim());
         const creditoCol = headers.findIndex(h => h.includes('credito') || h.includes('crédito') || h.includes('abono'));
+        const debitoCol  = headers.findIndex(h => h.includes('debito')  || h.includes('débito')  || h.includes('cargo'));
         const fechaCol   = headers.findIndex(h => h.includes('fecha'));
+        const horaCol    = headers.findIndex(h => h.includes('hora'));
         const detalleCol = headers.findIndex(h => h.includes('detalle') || h.includes('descripcion') || h.includes('descripción') || h.includes('concepto'));
-        if (creditoCol < 0) { setBnbIngresosError('No se encontró columna de crédito en el archivo.'); return; }
 
-        let total = 0;
-        const rows: BnbCreditRow[] = [];
+        if (creditoCol < 0 && debitoCol < 0) { setBnbIngresosError('No se encontraron columnas de crédito/débito en el archivo.'); return; }
+
+        let totalCred = 0;
+        const credRows: BnbCreditRow[] = [];
+        // Collect ALL debit entries including negatives (reversals)
+        const rawDebits: BnbDebitRow[] = [];
         for (let i = headerIdx + 1; i < raw.length; i++) {
           const row = raw[i] as unknown[];
           if (!row) continue;
-          const val = parseFloat(String(row[creditoCol] ?? '').replace(/,/g, '').trim());
-          if (!isNaN(val) && val > 0) {
-            total += val;
-            rows.push({
-              fecha:   fechaCol   >= 0 ? String(row[fechaCol]   ?? '') : '',
-              detalle: detalleCol >= 0 ? String(row[detalleCol] ?? '') : '',
-              monto:   val,
-            });
+          const fecha   = fechaCol   >= 0 ? String(row[fechaCol]   ?? '') : '';
+          const hora    = horaCol    >= 0 ? String(row[horaCol]    ?? '') : '';
+          const detalle = detalleCol >= 0 ? String(row[detalleCol] ?? '') : '';
+          if (creditoCol >= 0) {
+            const val = parseFloat(String(row[creditoCol] ?? '').replace(/,/g, '').trim());
+            if (!isNaN(val) && val > 0) { totalCred += val; credRows.push({ fecha, detalle, monto: val }); }
+          }
+          if (debitoCol >= 0) {
+            const val = parseFloat(String(row[debitoCol] ?? '').replace(/,/g, '').trim());
+            if (!isNaN(val) && val !== 0) rawDebits.push({ fecha, hora, detalle, monto: val });
           }
         }
-        setBnbIngresosTotal(Math.round(total * 100) / 100);
-        setBnbIngresosRows(rows);
-      } catch {
-        setBnbIngresosError('No se pudo leer el archivo.');
-      }
+
+        // Net out reversals: for each negative entry (-X), cancel one matching positive (+X)
+        const usedRaw = new Set<number>();
+        for (let i = 0; i < rawDebits.length; i++) {
+          if (usedRaw.has(i) || rawDebits[i].monto >= 0) continue;
+          const revAmt = Math.round(-rawDebits[i].monto * 100) / 100;
+          const posIdx = rawDebits.findIndex((r, j) =>
+            !usedRaw.has(j) && j !== i && Math.round(r.monto * 100) / 100 === revAmt
+          );
+          if (posIdx !== -1) { usedRaw.add(i); usedRaw.add(posIdx); }
+        }
+        const debRows: BnbDebitRow[] = rawDebits.filter((_, i) => !usedRaw.has(i) && rawDebits[i].monto > 0);
+        const totalDeb = debRows.reduce((s, r) => s + r.monto, 0);
+
+        if (creditoCol >= 0) { setBnbIngresosTotal(Math.round(totalCred * 100) / 100); setBnbIngresosRows(credRows); }
+        if (debitoCol  >= 0) { setBnbEgresosTotal(Math.round(totalDeb * 100) / 100);   setBnbEgresosRows(debRows); }
+      } catch { setBnbIngresosError('No se pudo leer el archivo.'); }
     };
     reader.readAsArrayBuffer(file);
   }
@@ -949,16 +1126,32 @@ export default function TransactionsPage() {
         {activeTab === 'bnb' && (
           <div className="flex justify-end items-center gap-3 flex-wrap">
             <input ref={bnbFileRef} type="file" accept=".xls,.xlsx" className="hidden" onChange={handleBnbFile} />
-            <input ref={bnbIngresosRef} type="file" accept=".xls,.xlsx" className="hidden" onChange={handleBnbIngresosFile} />
+            <input ref={bnbEgresosRef} type="file" accept=".xls,.xlsx" className="hidden" onChange={handleBnbVerifyFile} />
             {bnbError && <p className="text-red-500 text-xs self-center">{bnbError}</p>}
-            {/* Saldo inicial manual */}
-            <div className="flex items-center gap-1.5">
-              <label className="text-xs text-gray-500 font-semibold whitespace-nowrap">Saldo oct:</label>
-              <input type="number" min="0" step="0.01" value={bnbSaldoInicial}
-                onChange={e => setBnbSaldoInicial(e.target.value)}
-                placeholder="0.00"
-                className="w-28 border border-gray-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-emerald-400" />
-            </div>
+            {/* Saldo inicial — auto-detectado o manual */}
+            {(() => {
+              const prevMonthName = new Date(year, month - 1, 1)
+                .toLocaleString('es-ES', { month: 'long' });
+              const prevLabel = prevMonthName.charAt(0).toUpperCase() + prevMonthName.slice(1);
+              const isAuto = !bnbSaldoManual && bnbSaldoInicial !== '';
+              return (
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs text-gray-500 font-semibold whitespace-nowrap">Saldo {prevLabel.toLowerCase()}:</label>
+                  <div className="relative flex items-center">
+                    <input type="number" min="0" step="0.01" value={bnbSaldoInicial}
+                      onChange={e => { setBnbSaldoInicial(e.target.value); setBnbSaldoManual(true); }}
+                      placeholder="0.00"
+                      className={`w-28 border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-emerald-400 ${isAuto ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-gray-200'}`} />
+                    {isAuto && (
+                      <span title="Auto-detectado del sistema" className="absolute -top-1.5 -right-1.5 bg-emerald-500 text-white text-[8px] font-bold rounded-full px-1 leading-tight">auto</span>
+                    )}
+                  </div>
+                  {bnbSaldoManual && (
+                    <button onClick={() => setBnbSaldoManual(false)} title="Restaurar valor del sistema" className="text-[10px] text-gray-400 hover:text-emerald-600">↺</button>
+                  )}
+                </div>
+              );
+            })()}
             {/* Ingresos verification result */}
             {bnbIngresosTotal !== null && (() => {
               const saldo     = parseFloat(bnbSaldoInicial) || 0;
@@ -983,7 +1176,7 @@ export default function TransactionsPage() {
                     {/* Bank side */}
                     <div className="flex items-center gap-1.5">
                       <span className="font-semibold opacity-70">🏦 Banco real:</span>
-                      {saldo > 0 && <><span className="text-[10px] opacity-60">saldo oct {fmt(saldo)} + créd {fmt(bnbIngresosTotal)}</span><span className="opacity-40">=</span></>}
+                      {saldo > 0 && <><span className="text-[10px] opacity-60">saldo {new Date(year, month - 1, 1).toLocaleString('es-ES', { month: 'short' })} {fmt(saldo)} + créd {fmt(bnbIngresosTotal)}</span><span className="opacity-40">=</span></>}
                       <span className={`text-sm font-bold ${matches ? 'text-emerald-800' : 'text-amber-900'}`}>Bs. {fmt(bancoTotal)}</span>
                     </div>
                     <span className="opacity-30">|</span>
@@ -1019,27 +1212,140 @@ export default function TransactionsPage() {
                             <span className="font-bold text-red-700">Bs. {fmt(r.monto)}</span>
                           </div>
                         ))}
-                        <p className="text-red-500 mt-1 text-[10px]">Estos podrían ser los ingresos no registrados en el sistema.</p>
                       </div>
+
+                      {/* Adjustment suggestion */}
+                      {diff > 0.01 && !bnbAdjForm && (
+                        <div className="mt-2.5 flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                          <span className="flex-1 text-amber-800">La diferencia es <strong>Bs. {fmt(diff)}</strong>. Registrar un ingreso de ajuste por ese monto para cuadrar.</span>
+                          <button
+                            onClick={() => setBnbAdjForm({ open: true, desc: 'Ajuste BNB — no registrado por recepción', cat: INCOME_CATEGORIES[0] ?? '', saving: false })}
+                            className="shrink-0 bg-emerald-600 text-white rounded-lg px-3 py-1 text-[11px] font-semibold hover:bg-emerald-700 transition-colors"
+                          >Aceptar</button>
+                        </div>
+                      )}
+
+                      {/* Inline adjustment form */}
+                      {bnbAdjForm && (
+                        <div className="mt-2 flex flex-col gap-1.5 bg-white border border-emerald-200 rounded-lg px-2.5 py-2">
+                          <div className="flex items-center gap-1.5">
+                            <label className="text-[10px] text-gray-500 w-16 shrink-0">Descripción</label>
+                            <input
+                              className="flex-1 border border-gray-200 rounded px-1.5 py-0.5 text-[11px] text-gray-800 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                              value={bnbAdjForm.desc}
+                              onChange={e => setBnbAdjForm(f => f ? { ...f, desc: e.target.value } : f)}
+                              disabled={bnbAdjForm.saving}
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <label className="text-[10px] text-gray-500 w-16 shrink-0">Categoría</label>
+                            <select
+                              className="flex-1 border border-gray-200 rounded px-1.5 py-0.5 text-[11px] text-gray-800 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                              value={bnbAdjForm.cat}
+                              onChange={e => setBnbAdjForm(f => f ? { ...f, cat: e.target.value } : f)}
+                              disabled={bnbAdjForm.saving}
+                            >
+                              {INCOME_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] text-gray-400">
+                              Bs. {fmt(diff)} · {new Date(year, month + 1, 0).toISOString().split('T')[0]}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button onClick={() => setBnbAdjForm(null)} disabled={bnbAdjForm.saving} className="text-[10px] text-gray-400 hover:text-gray-600">Cancelar</button>
+                              <button
+                                disabled={bnbAdjForm.saving || !bnbAdjForm.cat}
+                                onClick={async () => {
+                                  setBnbAdjForm(f => f ? { ...f, saving: true } : f);
+                                  // Last day of selected month
+                                  const lastDay = new Date(year, month + 1, 0).toISOString().split('T')[0];
+                                  const payload = {
+                                    date:           lastDay,
+                                    time:           null,
+                                    type:           'ingreso' as const,
+                                    amount:         Math.round(diff * 100) / 100,
+                                    category:       bnbAdjForm.cat,
+                                    caja:           'CUENTA BNB',
+                                    description:    bnbAdjForm.desc.trim() || null,
+                                    responsible_id: profile?.id ?? null,
+                                    notes:          null,
+                                    room_id:        null,
+                                  };
+                                  const { data, error } = await supabase
+                                    .from('transactions').insert(payload).select().single();
+                                  if (error) {
+                                    alert('Error: ' + error.message);
+                                    setBnbAdjForm(f => f ? { ...f, saving: false } : f);
+                                    return;
+                                  }
+                                  if (data) setTransactions(prev => [data, ...prev]);
+                                  setBnbAdjForm(null);
+                                }}
+                                className="bg-emerald-600 text-white rounded-lg px-3 py-1 text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                              >
+                                {bnbAdjForm.saving ? 'Guardando…' : 'Guardar ingreso'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })()}
-            {bnbIngresosError && <p className="text-red-500 text-xs self-center">{bnbIngresosError}</p>}
+            {(bnbIngresosError || bnbEgresosError) && <p className="text-red-500 text-xs self-center">{bnbIngresosError || bnbEgresosError}</p>}
+            {bnbEgresosTotal !== null && (() => {
+              const sistTotal = Math.round(totalExpense * 100) / 100;
+              const diff      = Math.round((bnbEgresosTotal - sistTotal) * 100) / 100;
+              const matches   = Math.abs(diff) < 0.01;
+              return (
+                <div className="flex flex-col gap-2 w-full">
+                  <div className={`flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs border ${matches ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-300 text-amber-800'}`}>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold opacity-70">🏦 Banco (egresos):</span>
+                      <span className={`text-sm font-bold ${matches ? 'text-emerald-800' : 'text-amber-900'}`}>Bs. {fmt(bnbEgresosTotal)}</span>
+                    </div>
+                    <span className="opacity-30">|</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold opacity-70">📋 Sistema:</span>
+                      <span className={`text-sm font-bold ${matches ? 'text-emerald-800' : 'text-amber-900'}`}>Bs. {fmt(sistTotal)}</span>
+                    </div>
+                    {!matches && (
+                      <>
+                        <span className="opacity-30">|</span>
+                        <span className="font-bold text-red-600">⚠️ Diferencia: Bs. {fmt(Math.abs(diff))} {diff > 0 ? '(banco +)' : '(sistema +)'}</span>
+                      </>
+                    )}
+                    {matches && <span className="text-emerald-600 font-bold">✓ Cuadra</span>}
+                    <button onClick={computeEgrAnalysis} className="ml-2 text-[10px] underline text-blue-600 hover:text-blue-800 whitespace-nowrap">ver detalle</button>
+                    <button onClick={() => { setBnbEgresosTotal(null); setBnbEgresosRows([]); setBnbEgrAnalysis(null); }} className="ml-auto opacity-40 hover:opacity-70"><X size={13} /></button>
+                  </div>
+                </div>
+              );
+            })()}
             <button
-              onClick={() => { setBnbIngresosError(''); setBnbIngresosTotal(null); bnbIngresosRef.current?.click(); }}
+              onClick={() => { setBnbIngresosError(''); setBnbEgresosError(''); setBnbIngresosTotal(null); setBnbEgresosTotal(null); bnbEgresosRef.current?.click(); }}
               className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow transition-colors"
             >
               <Upload size={15} />
-              Verificar ingresos
+              🏦 Verificar banco
             </button>
             <button
-              onClick={() => { setBnbError(''); bnbFileRef.current?.click(); }}
-              className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-xl shadow transition-colors"
+              onClick={() => {
+                setBnbError('');
+                if (bnbRows.length > 0) {
+                  // Pending rows from previous session — open modal directly
+                  setBnbModalOpen(true);
+                } else {
+                  bnbFileRef.current?.click();
+                }
+              }}
+              className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-xl shadow transition-colors ${bnbRows.length > 0 ? 'bg-orange-500 hover:bg-orange-400' : 'bg-blue-600 hover:bg-blue-500'}`}
             >
               <Upload size={15} />
-              Importar Excel QR
+              {bnbRows.length > 0 ? `Pendientes (${bnbRows.length})` : 'Importar Excel QR'}
             </button>
           </div>
         )}
@@ -1679,6 +1985,118 @@ export default function TransactionsPage() {
           </div>
         </div>
       )}
+      {/* ── BNB Egresos Verification Modal ── */}
+      {bnbEgrModalOpen && bnbEgrAnalysis && (
+        <div className="fixed inset-0 z-[310] flex items-center justify-center p-4 bg-black/60">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+              <div>
+                <h2 className="text-base font-bold text-gray-800">Verificación de egresos</h2>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  {bnbEgrAnalysis.rows.filter(r => r.status === 'ok').length} coinciden &nbsp;·&nbsp;
+                  {bnbEgrAnalysis.rows.filter(r => r.status === 'date_diff').length} fecha distinta &nbsp;·&nbsp;
+                  {bnbEgrAnalysis.rows.filter(r => r.status === 'missing').length} faltan en sistema &nbsp;·&nbsp;
+                  {bnbEgrAnalysis.surplus.length} sobran en sistema
+                </p>
+              </div>
+              <button onClick={() => setBnbEgrModalOpen(false)} className="text-gray-400 hover:text-gray-700"><X size={18} /></button>
+            </div>
+            <div className="overflow-y-auto flex-1 px-5 py-3 space-y-4">
+              {/* All Excel rows */}
+              <div>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">Débitos del banco ({bnbEgrAnalysis.rows.length})</p>
+                <div className="divide-y divide-gray-100">
+                  {bnbEgrAnalysis.rows.map((r, i) => (
+                    <div key={i} className={`flex items-center gap-3 py-1.5 text-xs ${r.status === 'ok' ? 'text-gray-500' : r.status === 'date_diff' ? 'text-amber-700' : 'text-red-700'}`}>
+                      <span className="text-base leading-none">
+                        {r.status === 'ok' ? '✅' : r.status === 'date_diff' ? '🟡' : '👁️'}
+                      </span>
+                      <span className="font-mono text-gray-400 w-24 shrink-0">{r.fecha} {r.hora && <span className="text-gray-300">{r.hora.slice(0,5)}</span>}</span>
+                      <span className="flex-1 truncate">{r.detalle || '—'}</span>
+                      <span className="font-bold w-20 text-right">Bs. {fmt(r.monto)}</span>
+                      {r.status === 'date_diff' && (
+                        <span className="text-[10px] text-amber-500 w-24 text-right shrink-0">sis: {r.sysDate}</span>
+                      )}
+                      {r.status === 'ok' && <span className="w-24 shrink-0" />}
+                      {r.status === 'missing' && <span className="text-[10px] text-red-400 w-24 text-right shrink-0">no registrado</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {/* System surplus */}
+              {bnbEgrAnalysis.surplus.length > 0 && (
+                <div>
+                  <p className="text-[10px] font-bold text-purple-400 uppercase tracking-wider mb-2">
+                    Problemas detectados ({bnbEgrAnalysis.surplus.length})
+                    {bnbEgrAnalysis.surplus.filter(r => r.isDuplicate).length > 0 && (
+                      <span className="ml-2 text-red-500">{bnbEgrAnalysis.surplus.filter(r => r.isDuplicate).length} duplicados</span>
+                    )}
+                  </p>
+                  <div className="flex flex-col gap-3">
+                    {bnbEgrAnalysis.surplus.map((r, i) => {
+                      const toggleId = (id: string) => setBnbEgrDeleteIds(prev => {
+                        const next = new Set(prev);
+                        if (next.has(id)) next.delete(id); else next.add(id);
+                        return next;
+                      });
+                      return r.isDuplicate && r.sibling ? (
+                        <div key={i} className="border border-red-200 rounded-xl overflow-hidden text-xs">
+                          <div className="bg-red-100 px-3 py-1.5 text-red-700 font-semibold text-[10px]">
+                            🔴 DUPLICADO — Bs. {fmt(r.amount)} · {r.date} · Marca cuál eliminar:
+                          </div>
+                          {[{ id: r.id, desc: r.description, date: r.date, label: 'A' }, { id: r.sibling.id, desc: r.sibling.description, date: r.sibling.date, label: 'B' }].map(entry => {
+                            const marked = bnbEgrDeleteIds.has(entry.id);
+                            return (
+                              <div key={entry.id} className={`flex items-center gap-3 px-3 py-2 border-b border-red-50 cursor-pointer transition-colors ${marked ? 'bg-red-50' : 'bg-white hover:bg-gray-50'}`}
+                                onClick={() => toggleId(entry.id)}>
+                                <span className="text-[10px] text-gray-400 w-4 shrink-0">{entry.label}</span>
+                                <span className={`flex-1 ${marked ? 'line-through text-red-400' : 'text-gray-700'}`}>{entry.desc || '—'}</span>
+                                <span className="text-[10px] text-gray-400 shrink-0">{entry.date}</span>
+                                <span className={`shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${marked ? 'border-red-500 bg-red-500 text-white' : 'border-gray-300'}`}>
+                                  {marked && <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 5l2.5 2.5L8 3" stroke="white" strokeWidth="1.5" fill="none" strokeLinecap="round"/></svg>}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div key={i} className="flex items-center gap-3 py-1.5 text-xs text-purple-700 border border-purple-100 rounded-xl px-3">
+                          <span>⚠️</span>
+                          <span className="font-mono text-gray-400 w-24 shrink-0">{r.date}</span>
+                          <span className="flex-1 truncate">{r.description || '—'}</span>
+                          <span className="font-bold">Bs. {fmt(r.amount)}</span>
+                          <span className="text-[10px] text-purple-400 shrink-0">no en banco</span>
+                        </div>
+                      );
+                    })}
+                    {bnbEgrDeleteIds.size > 0 && (
+                      <button
+                        disabled={bnbEgrDeleting}
+                        onClick={async () => {
+                          setBnbEgrDeleting(true);
+                          const ids = [...bnbEgrDeleteIds];
+                          const { error } = await supabase.from('transactions').delete().in('id', ids);
+                          if (error) { alert('Error: ' + error.message); setBnbEgrDeleting(false); return; }
+                          setTransactions(prev => prev.filter(t => !ids.includes(t.id)));
+                          setBnbEgrAnalysis(prev => prev ? { ...prev, surplus: prev.surplus.filter(s => !ids.includes(s.id) && !(s.sibling && ids.includes(s.sibling.id))) } : prev);
+                          setBnbEgrDeleteIds(new Set());
+                          setBnbEgrDeleting(false);
+                        }}
+                        className="w-full py-2.5 bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-sm font-semibold rounded-xl transition-colors"
+                      >
+                        {bnbEgrDeleting ? 'Eliminando...' : `Eliminar ${bnbEgrDeleteIds.size} seleccionado${bnbEgrDeleteIds.size > 1 ? 's' : ''}`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-gray-100 flex items-center gap-4 text-[10px] text-gray-400">
+              <span>✅ coincide &nbsp;·&nbsp; 🟡 monto ok, fecha distinta &nbsp;·&nbsp; 👁️ no está en sistema &nbsp;·&nbsp; ⚠️ solo en sistema</span>
+            </div>
+          </div>
+        </div>
+      )}
       {/* ── BNB Import Preview Modal ── */}
       {bnbModalOpen && (
         <div className="fixed inset-0 z-[300] flex items-center justify-center p-4 bg-black/60">
@@ -1692,9 +2110,12 @@ export default function TransactionsPage() {
                   {bnbRows.filter(r => r.needsReview).length > 0 && (
                     <> · <span className="text-red-500 font-semibold">{bnbRows.filter(r => r.needsReview).length} requieren categoría manual</span></>
                   )}
+                  {bnbRows.filter(r => r.alreadyInSystem).length > 0 && (
+                    <> · <span className="text-purple-600 font-semibold">⚠️ {bnbRows.filter(r => r.alreadyInSystem).length} ya registrados manualmente</span></>
+                  )}
                 </p>
               </div>
-              <button onClick={() => { setBnbModalOpen(false); setBnbRows([]); setBnbError(''); setBnbFromDate(''); setBnbFromTime(''); }} className="text-gray-400 hover:text-gray-600"><X size={20} /></button>
+              <button onClick={() => { setBnbModalOpen(false); setBnbError(''); }} className="text-gray-400 hover:text-gray-600" title="Cerrar (los pendientes se guardan)"><X size={20} /></button>
             </div>
 
             {/* Date/time filter */}
@@ -1748,7 +2169,7 @@ export default function TransactionsPage() {
                     const cutoff = `${bnbFromDate}T${bnbFromTime || '00:00'}`;
                     return `${row.fecha}T${row.hora || '00:00'}` > cutoff;
                   }).map((row, idx) => (
-                    <tr key={idx} className={`border-b border-gray-100 ${row.needsReview ? 'bg-red-50' : 'bg-white'}`}>
+                    <tr key={idx} className={`border-b border-gray-100 ${row.alreadyInSystem ? 'bg-purple-50' : row.needsReview ? 'bg-red-50' : 'bg-white'}`}>
                       <td className="px-3 py-2 whitespace-nowrap text-gray-600">{row.fecha}<br /><span className="text-gray-400">{row.hora}</span></td>
                       <td className="px-3 py-2 text-gray-800 font-medium whitespace-normal break-words max-w-[130px]">
                         <input
@@ -1759,7 +2180,15 @@ export default function TransactionsPage() {
                         />
                         <div className="text-gray-400 text-[10px] mt-0.5">{row.codigo}</div>
                       </td>
-                      <td className="px-3 py-2 text-gray-500 whitespace-normal break-words max-w-[160px] text-xs">{row.nombreDestino || row.cuentaDestino}</td>
+                      <td className="px-3 py-2 whitespace-normal break-words max-w-[160px] text-xs">
+                        <span className="text-gray-700 font-medium">{row.nombreDestino || row.cuentaDestino}</span>
+                        {row.alreadyInSystem && (
+                          <div className="text-[10px] text-purple-600 font-semibold mt-0.5">⚠️ Ya registrado en sistema</div>
+                        )}
+                        {row.learnedHint && (
+                          <div className="text-[10px] text-blue-500 mt-0.5">🧠 {row.learnedHint}</div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-semibold text-red-600 whitespace-nowrap">Bs. {row.monto.toFixed(2)}</td>
                       <td className="px-3 py-2 min-w-[200px]">
                         <select
@@ -1797,9 +2226,12 @@ export default function TransactionsPage() {
               {bnbError && <p className="text-red-500 text-sm">{bnbError}</p>}
               {!bnbError && <p className="text-xs text-gray-400">Los duplicados ya registrados fueron omitidos automáticamente.</p>}
               <div className="flex gap-3 ml-auto">
-                <button onClick={() => { setBnbModalOpen(false); setBnbRows([]); setBnbError(''); setBnbFromDate(''); setBnbFromTime(''); }}
+                <button onClick={() => {
+                  if (bnbRows.length > 0 && !window.confirm(`¿Descartar los ${bnbRows.length} movimientos pendientes?`)) return;
+                  setBnbModalOpen(false); setBnbRows([]); setBnbError(''); setBnbFromDate(''); setBnbFromTime('');
+                }}
                   className="px-4 py-2 text-sm font-medium text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors">
-                  Cancelar
+                  {bnbRows.length > 0 ? 'Descartar pendientes' : 'Cancelar'}
                 </button>
                 <button onClick={handleBnbImport} disabled={bnbImporting}
                   className="px-5 py-2 text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors disabled:opacity-50">
