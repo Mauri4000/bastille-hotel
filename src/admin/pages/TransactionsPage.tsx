@@ -1156,7 +1156,7 @@ export default function TransactionsPage() {
                       <th className={`${thCls} text-left`}>Responsable</th>
                       <th className={`${thCls} text-right`}>Ingreso</th>
                       <th className={`${thCls} text-right`}>Egreso</th>
-                      {isOwner && <th className={`${thCls} text-right`}>Saldo</th>}
+                      <th className={`${thCls} text-right`}>Saldo</th>
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-right`}>Ingreso QR/Tarjeta</th>}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-center`}>Tarj/QR</th>}
                       {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <th className={`${thCls} text-left`}>Habitación</th>}
@@ -1193,14 +1193,16 @@ export default function TransactionsPage() {
                               : <span className="text-gray-300">—</span>
                             }
                           </td>
-                          {/* Saldo: owner only */}
-                          {isOwner && (
+                          {/* Saldo: owner sees running balance; others only see shift-ref amounts */}
+                          {(
                             <td className={`${tdCls} text-right font-bold text-xs`}>
                               {isShiftRef(t)
                                 ? <span className="text-red-400 italic">Bs. {fmt(t.amount)}</span>
-                                : (t.caja === 'CUENTA BNB' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal') || t.caja === 'TARJETA'
+                                : !isOwner
                                   ? <span className="text-gray-300">—</span>
-                                  : <span className={saldo >= 0 ? 'text-gray-800' : 'text-red-600'}>{saldo >= 0 ? '' : '−'}Bs. {fmt(Math.abs(saldo))}</span>
+                                  : (t.caja === 'CUENTA BNB' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal') || t.caja === 'TARJETA'
+                                    ? <span className="text-gray-300">—</span>
+                                    : <span className={saldo >= 0 ? 'text-gray-800' : 'text-red-600'}>{saldo >= 0 ? '' : '−'}Bs. {fmt(Math.abs(saldo))}</span>
                               }
                             </td>
                           )}
@@ -1304,27 +1306,41 @@ export default function TransactionsPage() {
                   {/* Footer totals */}
                   <tfoot className="bg-gray-50 border-t-2 border-gray-300">
                     <tr>
-                      <td colSpan={2} className="px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wider border-r border-gray-200">
-                        Total ({filtered.length})
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-bold text-green-600 text-sm border-r border-gray-200">
-                        Bs. {fmt(totalIncome)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-bold text-red-500 text-sm border-r border-gray-200">
-                        Bs. {fmt(totalExpense)}
-                      </td>
-                      {isOwner && (
-                        <td className={`px-3 py-2.5 text-right font-bold text-sm border-r border-gray-200 ${balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
-                          {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
-                        </td>
+                      {isOwner ? (
+                        <>
+                          <td colSpan={2} className="px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wider border-r border-gray-200">
+                            Total ({filtered.length})
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-bold text-green-600 text-sm border-r border-gray-200">
+                            Bs. {fmt(totalIncome)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-bold text-red-500 text-sm border-r border-gray-200">
+                            Bs. {fmt(totalExpense)}
+                          </td>
+                          <td className={`px-3 py-2.5 text-right font-bold text-sm border-r border-gray-200 ${balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                            {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
+                          </td>
+                          {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && (
+                            <td className="px-3 py-2.5 text-right font-bold text-indigo-600 text-sm border-r border-gray-200">
+                              Bs. {fmt(filtered.filter(t => (t.caja === 'CUENTA BNB' || t.caja === 'TARJETA') && t.type === 'ingreso').reduce((s, t) => s + t.amount, 0))}
+                            </td>
+                          )}
+                          {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && <td className="border-r border-gray-200" />}
+                          <td colSpan={activeTab === 'chica' || activeTab === 'bnb' || activeTab === 'bnb_eg' || activeTab === 'bnb_personal' ? 2 : 4} className="border-r border-gray-200" />
+                        </>
+                      ) : (
+                        <>
+                          <td colSpan={2} className="px-3 py-2.5 text-xs font-semibold text-gray-500 uppercase tracking-wider border-r border-gray-200">
+                            Total ({filtered.length})
+                          </td>
+                          <td className="px-3 py-2.5 border-r border-gray-200" />
+                          <td className="px-3 py-2.5 border-r border-gray-200" />
+                          <td className={`px-3 py-2.5 text-right font-bold text-sm border-r border-gray-200 ${balance >= 0 ? 'text-gray-900' : 'text-red-600'}`}>
+                            {balance >= 0 ? '' : '−'}Bs. {fmt(Math.abs(balance))}
+                          </td>
+                          <td colSpan={99} className="border-r border-gray-200" />
+                        </>
                       )}
-                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isOwner && (
-                        <td className="px-3 py-2.5 text-right font-bold text-indigo-600 text-sm border-r border-gray-200">
-                          Bs. {fmt(filtered.filter(t => (t.caja === 'CUENTA BNB' || t.caja === 'TARJETA') && t.type === 'ingreso').reduce((s, t) => s + t.amount, 0))}
-                        </td>
-                      )}
-                      {activeTab !== 'chica' && activeTab !== 'bnb' && activeTab !== 'bnb_eg' && activeTab !== 'bnb_personal' && isOwner && <td className="border-r border-gray-200" />}
-                      <td colSpan={activeTab === 'chica' || activeTab === 'bnb' || activeTab === 'bnb_eg' || activeTab === 'bnb_personal' ? 2 : 4} className="border-r border-gray-200" />
                     </tr>
                   </tfoot>
                 </table>
