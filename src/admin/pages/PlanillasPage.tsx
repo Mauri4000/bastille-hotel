@@ -213,6 +213,17 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
 
   const initForm = (): QuickForm => {
     if (existing) {
+      // Parse extras from notes (format: "extras:12:Taxi" or "feriados_dom:2@150|extras:12:Taxi")
+      let extras = 0;
+      let extrasDesc = '';
+      if (existing.notes) {
+        const extrasSegment = existing.notes.split('|').find(p => p.startsWith('extras:'));
+        if (extrasSegment) {
+          const parts = extrasSegment.split(':');
+          extras = parseFloat(parts[1]) || 0;
+          extrasDesc = parts.slice(2).join(':');
+        }
+      }
       return {
         salaryType: existing.salary_type === 'por_mes' ? 'fijo' : 'por_dia',
         monthlySalary: existing.salary_type === 'por_mes' ? existing.rate_main * existing.days_main : (member.defaultRate ?? 0),
@@ -228,8 +239,8 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
         feriadoWeekdayRate: existing.salary_type === 'por_dia' ? existing.rate_extra : 0,
         feriadoSundayDays: 0,
         feriadoSundayRate: 0,
-        extras: 0,
-        extrasDesc: '',
+        extras,
+        extrasDesc,
         advances: existing.advances,
         status: existing.status,
       };
