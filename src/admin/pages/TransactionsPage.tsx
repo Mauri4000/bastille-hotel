@@ -372,6 +372,20 @@ export default function TransactionsPage() {
     return { filtered: filt, filteredCash: filtCash, totalIncome: inc, totalExpense: exp, balance: inc - exp, monthBalances: mb };
   }, [transactions, activeTab, isAdmin, filterType, filterCaja, filterCat, filterB03Sub]); // eslint-disable-line
 
+  // ── Balance snapshots (cuadre) ──
+  interface BalanceSnapshot { id: string; tab: string; amount: number; note: string | null; created_at: string; created_by: string | null; }
+  const [tabSnapshot,    setTabSnapshot]    = useState<BalanceSnapshot | null>(null);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+
+  // Fetch latest snapshot for current tab whenever tab changes
+  useEffect(() => {
+    supabase.from('balance_snapshots').select('*')
+      .eq('tab', activeTab)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .then(({ data }) => setTabSnapshot((data?.[0] as BalanceSnapshot) ?? null));
+  }, [activeTab]);
+
   // Running balance map — memoized so it doesn't recompute on unrelated state changes
   const balanceMap = useMemo(() => {
     const sortedAsc = [...filtered].sort((a, b) => {
@@ -379,16 +393,42 @@ export default function TransactionsPage() {
       const db = b.date + (b.time ?? '');
       return da < db ? -1 : da > db ? 1 : 0;
     });
+    // Snapshot correction: when we reach the snapshot timestamp, force run = snapshot.amount
+    const snapTs = tabSnapshot ? tabSnapshot.created_at.slice(0, 16) : null; // 'YYYY-MM-DDTHH:MM'
     let run = 0;
+    let snapApplied = !snapTs;
     const bm: Record<string, number> = {};
     for (const t of sortedAsc) {
+      const tTs = t.date + 'T' + (t.time?.slice(0,5) ?? '00:00');
+      if (!snapApplied && snapTs && tTs >= snapTs) {
+        run = tabSnapshot!.amount;
+        snapApplied = true;
+      }
       if (!isShiftRef(t) && (activeTab === 'bnb' || activeTab === 'bnb_eg' || activeTab === 'bnb_personal' || (t.caja !== 'CUENTA BNB' && t.caja !== 'TARJETA'))) {
         run += t.type === 'ingreso' ? t.amount : -t.amount;
       }
       bm[t.id] = run;
     }
     return bm;
-  }, [filtered, activeTab]); // eslint-disable-line
+  }, [filtered, activeTab, tabSnapshot]); // eslint-disable-line
+
+  async function saveSnapshot() {
+    setSavingSnapshot(true);
+    const vals = Object.values(balanceMap);
+    const currentBal = vals.length ? vals[vals.length - 1] : 0;
+    // Delete existing snapshot for this tab first (replace, not accumulate)
+    if (tabSnapshot) await supabase.from('balance_snapshots').delete().eq('id', tabSnapshot.id);
+    const { data, error } = await supabase.from('balance_snapshots').insert({
+      tab: activeTab, amount: currentBal, created_by: profile?.name ?? null,
+    }).select().single();
+    setSavingSnapshot(false);
+    if (!error && data) setTabSnapshot(data as BalanceSnapshot);
+  }
+
+  async function deleteSnapshot(id: string) {
+    await supabase.from('balance_snapshots').delete().eq('id', id);
+    setTabSnapshot(null);
+  }
 
   const categories = form.type === 'ingreso' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
 
@@ -558,6 +598,7 @@ export default function TransactionsPage() {
 
   // ── BNB ingresos verification ──
   interface BnbCreditRow { fecha: string; detalle: string; monto: number; }
+
   const [bnbIngresosTotal,   setBnbIngresosTotal]   = useState<number | null>(null);
   const [bnbIngresosRows,    setBnbIngresosRows]    = useState<BnbCreditRow[]>([]);
   const [bnbIngresosError,   setBnbIngresosError]   = useState('');
@@ -1350,6 +1391,49 @@ export default function TransactionsPage() {
           </div>
         )}
 
+        {/* ── Cuadre / Snapshot (owner only, BNB Mauri tab only) ── */}
+        {isOwner && activeTab === 'bnb' && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {tabSnapshot ? (
+              <>
+                <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+                  <span className="text-emerald-600 text-sm">✓</span>
+                  <span className="text-xs font-semibold text-emerald-700">Cuadre:</span>
+                  <span className="text-xs font-bold text-emerald-800">
+                    Bs. {fmt(tabSnapshot.amount)}
+                  </span>
+                  <span className="text-[10px] text-emerald-500">
+                    {new Date(tabSnapshot.created_at).toLocaleString('es-BO', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}
+                  </span>
+                  {tabSnapshot.created_by && (
+                    <span className="text-[10px] text-emerald-400">· {tabSnapshot.created_by}</span>
+                  )}
+                </div>
+                <button
+                  onClick={() => deleteSnapshot(tabSnapshot.id)}
+                  title="Eliminar cuadre"
+                  className="text-xs text-gray-400 hover:text-red-500 transition-colors px-1"
+                >✕</button>
+                <button
+                  onClick={saveSnapshot}
+                  disabled={savingSnapshot}
+                  className="text-xs text-emerald-700 hover:text-emerald-500 font-semibold border border-emerald-300 rounded-lg px-2 py-1 transition-colors"
+                >
+                  🔄 Actualizar cuadre
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={saveSnapshot}
+                disabled={savingSnapshot}
+                className="flex items-center gap-2 px-3 py-1.5 text-sm font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 rounded-xl transition-colors"
+              >
+                {savingSnapshot ? '...' : '🔒 Fijar cuadre'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Personal Excel analysis — only on Personal BNB tab */}
         {activeTab === 'bnb_personal' && (
           <div className="flex justify-end items-center gap-3">
@@ -1472,10 +1556,37 @@ export default function TransactionsPage() {
                     </tr>
                   </thead>
                   <tbody ref={tableBodyRef} className="divide-y divide-gray-200">
-                    {filtered.map(t => {
-                      const saldo = balanceMap[t.id] ?? 0;
-                      return (
-                        <tr key={t.id} data-date={t.date} className="hover:bg-amber-50/40 transition-colors group">
+                    {(() => {
+                      // Insert snapshot divider row at the right position (between before/after snapshot)
+                      const snapTs = tabSnapshot ? tabSnapshot.created_at.slice(0, 16) : null;
+                      let snapInserted = !snapTs;
+                      const rows: React.ReactNode[] = [];
+                      for (const t of filtered) {
+                        const tTs = t.date + 'T' + (t.time?.slice(0,5) ?? '00:00');
+                        // filtered is descending (newest first); insert divider when we first drop BELOW the snapshot
+                        if (!snapInserted && snapTs && tTs < snapTs) {
+                          snapInserted = true;
+                          rows.push(
+                            <tr key="__snapshot_divider__" className="bg-emerald-50 border-y-2 border-emerald-300">
+                              <td colSpan={99} className="px-4 py-1.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-emerald-600 font-bold text-xs">✓ CUADRE CONFIRMADO</span>
+                                  <span className="text-emerald-700 font-bold text-sm">Bs. {fmt(tabSnapshot!.amount)}</span>
+                                  <span className="text-emerald-500 text-[11px]">
+                                    {new Date(tabSnapshot!.created_at).toLocaleString('es-BO', { weekday:'short', day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}
+                                  </span>
+                                  {tabSnapshot!.created_by && (
+                                    <span className="text-emerald-400 text-[11px]">· {tabSnapshot!.created_by}</span>
+                                  )}
+                                  <span className="ml-auto text-[10px] text-emerald-400 italic">todo lo anterior está auditado</span>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+                        const saldo = balanceMap[t.id] ?? 0;
+                        rows.push(
+                          <tr key={t.id} data-date={t.date} className="hover:bg-amber-50/40 transition-colors group">
                           {/* Fecha */}
                           <td className={`${tdCls} text-gray-600 text-xs`}>
                             <div className="font-medium">{t.date}</div>
@@ -1606,8 +1717,26 @@ export default function TransactionsPage() {
                             </div>
                           </td>
                         </tr>
-                      );
-                    })}
+                        );
+                      }
+                      // If snapshot is after all displayed transactions, append divider at bottom
+                      if (!snapInserted && snapTs) {
+                        rows.push(
+                          <tr key="__snapshot_divider__" className="bg-emerald-50 border-y-2 border-emerald-300">
+                            <td colSpan={99} className="px-4 py-1.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-emerald-600 font-bold text-xs">✓ CUADRE CONFIRMADO</span>
+                                <span className="text-emerald-700 font-bold text-sm">Bs. {fmt(tabSnapshot!.amount)}</span>
+                                <span className="text-emerald-500 text-[11px]">
+                                  {new Date(tabSnapshot!.created_at).toLocaleString('es-BO', { weekday:'short', day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return rows;
+                    })()}
                   </tbody>
                   {/* Footer totals */}
                   <tfoot className="bg-gray-50 border-t-2 border-gray-300">
