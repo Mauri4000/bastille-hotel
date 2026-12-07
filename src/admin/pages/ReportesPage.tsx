@@ -1236,7 +1236,7 @@ ${egrCatSorted.length
   : '<p style="color:#aaa;font-size:11px">Sin egresos.</p>'}
 ${egrCatSorted.length
   ? `<div style="font-size:10px;font-weight:700;color:#444;margin:12px 0 8px;text-transform:uppercase;letter-spacing:.5px">Detalle por categoría</div>
-     <div class="cat-grid">${egrCatSorted.map(([cat]) => catDetailHtml(cat, 'egreso')).join('')}</div>`
+     <div class="cat-grid">${egrCatSorted.filter(([cat]) => cat !== 'B05-SUELDOS Y SALARIOS' && cat !== 'B03-SERVICIOS BÁSICOS').map(([cat]) => catDetailHtml(cat, 'egreso')).join('')}</div>`
   : ''}
 </div>
 

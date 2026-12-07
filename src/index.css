@@ -19,3 +19,11 @@ html {
 .anim-cell-highlight {
   animation: cell-highlight 0.6s ease-in-out 7;
 }
+
+@keyframes empresa-warning {
+  0%, 100% { box-shadow: 0 0 0 2px #f59e0b; }
+  50%       { box-shadow: 0 0 0 3px #d97706, 0 0 8px #fbbf24; }
+}
+.anim-empresa-warning {
+  animation: empresa-warning 1.8s ease-in-out infinite;
+}

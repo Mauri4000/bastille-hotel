@@ -229,6 +229,16 @@ export default function CalendarPage() {
   const [numBabies,        setNumBabies]        = useState(0);
   const [empresas,         setEmpresas]         = useState<string[]>([]);
   const [menuOpenId,       setMenuOpenId]       = useState<string | null>(null);
+  // Empresa warning: map of guest_name (lowercase) → empresa_name from history
+  const [knownEmpresaMap,      setKnownEmpresaMap]      = useState<Map<string,string>>(new Map());
+  const [dismissedEmpresaIds,  setDismissedEmpresaIds]  = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem('dismissedEmpresaIds');
+      return new Set<string>(saved ? JSON.parse(saved) : []);
+    } catch { return new Set<string>(); }
+  });
+  const [empresaPromptId,      setEmpresaPromptId]      = useState<string | null>(null);
+
   // Urgencias confirmadas manualmente (roomId-YYYY-MM-DD) → persiste en localStorage
   const [ackedUrgencias, setAckedUrgencias] = useState<Set<string>>(() => {
     try {
@@ -252,6 +262,7 @@ export default function CalendarPage() {
   const searchRef     = useRef<HTMLDivElement>(null);
   const searchDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+
   function handleSearch(q: string) {
     setSearchQuery(q);
     if (searchDebounce.current) clearTimeout(searchDebounce.current);
@@ -260,17 +271,19 @@ export default function CalendarPage() {
     searchDebounce.current = setTimeout(async () => {
       const qLow = q.trim().toLowerCase();
       const twoYearsAgo = `${today.getFullYear() - 2}-01-01`;
-      const FIELDS = 'id,guest_name,guest_document,room_id,check_in,check_out,status,num_guests,additional_guests';
+      const FIELDS = 'id,guest_name,guest_document,room_id,check_in,check_out,status,num_guests,additional_guests,is_empresa,empresa_name,price_per_night';
       const EXCLUDE = (qb: any) => qb
         .not('guest_name', 'ilike', '📝%')
         .not('guest_name', 'ilike', '🏠%')
         .not('guest_name', 'ilike', '⚠️%');
 
-      // All 3 queries in parallel
-      const [{ data: byName }, { data: byDoc }, { data: allRecent }] = await Promise.all([
+      // All queries in parallel (including phone)
+      const [{ data: byName }, { data: byDoc }, { data: byPhone }, { data: allRecent }] = await Promise.all([
         EXCLUDE(supabase.from('reservations').select(FIELDS).ilike('guest_name', `%${q.trim()}%`))
           .order('check_in', { ascending: false }).limit(20),
         EXCLUDE(supabase.from('reservations').select(FIELDS).ilike('guest_document', `%${q.trim()}%`))
+          .order('check_in', { ascending: false }).limit(20),
+        EXCLUDE(supabase.from('reservations').select(FIELDS).ilike('guest_phone', `%${q.trim()}%`))
           .order('check_in', { ascending: false }).limit(20),
         EXCLUDE(supabase.from('reservations').select(FIELDS))
           .gte('check_in', twoYearsAgo)
@@ -284,7 +297,7 @@ export default function CalendarPage() {
       });
 
       const merged = new Map<string, any>();
-      for (const r of [...(byName ?? []), ...(byDoc ?? []), ...byAdditional]) {
+      for (const r of [...(byName ?? []), ...(byDoc ?? []), ...(byPhone ?? []), ...byAdditional]) {
         if (!merged.has(r.id)) merged.set(r.id, r);
       }
 
@@ -292,12 +305,26 @@ export default function CalendarPage() {
         .sort((a, b) => b.check_in.localeCompare(a.check_in))
         .slice(0, 10);
 
+      // For empresa warning: fetch all reservations for each unique guest_name found
+      const uniqueNames = [...new Set(results.map((r: any) => r.guest_name.trim().toLowerCase()))];
+      const { data: empresaHistory } = await supabase
+        .from('reservations')
+        .select('guest_name,is_empresa')
+        .in('guest_name', results.map((r: any) => r.guest_name))
+        .eq('is_empresa', true)
+        .limit(100);
+      const empresaHistoryNames = new Set(
+        (empresaHistory ?? []).map((r: any) => r.guest_name.trim().toLowerCase())
+      );
+      void uniqueNames;
+
       setSearchResults(results.map(r => ({
         ...r,
         _matchedGuest: (() => {
           const guests = (r.additional_guests ?? []) as any[];
           return guests.find((g: any) => (g.name ?? '').toLowerCase().includes(qLow));
         })(),
+        _knownEmpresa: empresaHistoryNames.has((r as any).guest_name.trim().toLowerCase()),
       })));
       setSearchLoading(false);
     }, 300);
@@ -833,6 +860,17 @@ export default function CalendarPage() {
     return () => clearTimeout(timer);
   }, [loading, highlightCell]);
 
+  // Dismiss empresa warning for a reservation ID
+  const dismissEmpresaWarning = (id: string) => {
+    setDismissedEmpresaIds(prev => {
+      const next = new Set(prev);
+      next.add(id);
+      try { localStorage.setItem('dismissedEmpresaIds', JSON.stringify([...next])); } catch { /* noop */ }
+      return next;
+    });
+    setEmpresaPromptId(null);
+  };
+
   // ── fetch data ──
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -861,6 +899,43 @@ export default function CalendarPage() {
 
     setRooms(roomData ?? []);
     setReservations(resData ?? []);
+
+    // Load empresa history for current month's guests — by name AND by phone (non-blocking)
+    const guestNames = [...new Set((resData ?? []).map((r: any) => r.guest_name).filter(Boolean))];
+    const guestPhones = [...new Set((resData ?? []).map((r: any) => r.guest_phone).filter(Boolean))];
+    if (guestNames.length > 0 || guestPhones.length > 0) {
+      Promise.all([
+        guestNames.length > 0
+          ? supabase.from('reservations').select('guest_name,empresa_name')
+              .in('guest_name', guestNames).eq('is_empresa', true)
+              .order('check_in', { ascending: false }).limit(500)
+          : Promise.resolve({ data: [] as any[] }),
+        guestPhones.length > 0
+          ? supabase.from('reservations').select('guest_name,empresa_name,guest_phone')
+              .in('guest_phone', guestPhones).eq('is_empresa', true)
+              .order('check_in', { ascending: false }).limit(500)
+          : Promise.resolve({ data: [] as any[] }),
+      ]).then(([{ data: byName }, { data: byPhone }]) => {
+        const map = new Map<string, string>();
+        // Name-based matches
+        for (const r of (byName ?? [])) {
+          const key = r.guest_name?.trim().toLowerCase();
+          if (key && !map.has(key)) map.set(key, r.empresa_name ?? '');
+        }
+        // Phone-based matches: find which current-month guests share that phone
+        for (const r of (byPhone ?? [])) {
+          if (!r.guest_phone) continue;
+          const currentGuests = (resData ?? []).filter((cr: any) => cr.guest_phone === r.guest_phone);
+          for (const cg of currentGuests) {
+            const key = cg.guest_name?.trim().toLowerCase();
+            if (key && !map.has(key)) map.set(key, r.empresa_name ?? '');
+          }
+        }
+        setKnownEmpresaMap(map);
+      });
+    } else {
+      setKnownEmpresaMap(new Map());
+    }
 
     // Load TV services (non-blocking)
     supabase.from('room_tv_services').select('*').then(({ data: tvData }) => {
@@ -908,6 +983,14 @@ export default function CalendarPage() {
     document.addEventListener('click', h);
     return () => document.removeEventListener('click', h);
   }, [menuOpenId, actionMenuOpen]);
+
+  // Close empresa prompt when clicking outside
+  useEffect(() => {
+    if (!empresaPromptId) return;
+    const h = () => setEmpresaPromptId(null);
+    document.addEventListener('click', h);
+    return () => document.removeEventListener('click', h);
+  }, [empresaPromptId]);
 
   // Sync additionalGuests length with num_guests whenever modal is open
   useEffect(() => {
@@ -2068,28 +2151,44 @@ export default function CalendarPage() {
                   <div className="px-4 py-3 text-sm text-gray-400">Sin resultados</div>
                 ) : (
                   <ul>
-                    {searchResults.map((r: any) => {
-                      const room = rooms.find(rm => rm.id === r.room_id);
-                      const [, rm, rd] = r.check_in.split('-');
-                      const isAdditional = !!r._matchedGuest;
-                      return (
-                        <li key={r.id}>
-                          <button
-                            onClick={() => jumpToReservation(r)}
-                            className="w-full text-left px-4 py-2.5 hover:bg-amber-50 transition-colors border-b border-gray-50 last:border-0">
-                            <div className="font-semibold text-sm text-gray-900">{r.guest_name}</div>
-                            {isAdditional && (
-                              <div className="text-xs text-indigo-600 font-medium mt-0.5">
-                                👤 Huésped adicional: {r._matchedGuest.name}
+                    {(searchResults as any[]).map((r: any) => {
+                        const room = rooms.find(rm => rm.id === r.room_id);
+                        const [, rm, rd] = r.check_in.split('-');
+                        const isAdditional = !!r._matchedGuest;
+                        const missingEmpresa = !r.is_empresa && r._knownEmpresa;
+                        return (
+                          <li key={r.id}>
+                            <button
+                              onClick={() => jumpToReservation(r)}
+                              className="w-full text-left px-4 py-2.5 hover:bg-amber-50 transition-colors border-b border-gray-50 last:border-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-sm text-gray-900">{r.guest_name}</span>
+                                {r.is_empresa && (
+                                  <span className="bg-blue-100 text-blue-700 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                                    🏢 {r.empresa_name || 'EMPRESA'}
+                                  </span>
+                                )}
+                                {missingEmpresa && (
+                                  <span className="bg-amber-100 text-amber-700 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                                    ⚠️ Es empresa — no marcado
+                                  </span>
+                                )}
+                                {r.price_per_night && (
+                                  <span className="ml-auto text-xs font-bold text-green-600">Bs. {r.price_per_night}</span>
+                                )}
                               </div>
-                            )}
-                            <div className="text-xs text-gray-500 mt-0.5">
-                              {rd}/{rm} · {room?.name ?? r.room_id} · {r.num_guests} huésped{r.num_guests !== 1 ? 'es' : ''}
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
+                              {isAdditional && (
+                                <div className="text-xs text-indigo-600 font-medium mt-0.5">
+                                  👤 Huésped adicional: {r._matchedGuest.name}
+                                </div>
+                              )}
+                              <div className="text-xs text-gray-500 mt-0.5">
+                                {rd}/{rm} · {room?.name ?? r.room_id} · {r.num_guests} huésped{r.num_guests !== 1 ? 'es' : ''}
+                              </div>
+                            </button>
+                          </li>
+                        );
+                      })}
                   </ul>
                 )}
               </div>
@@ -2307,6 +2406,13 @@ export default function CalendarPage() {
                     const cellKey = `${room.id}-${d}`;
                     const isHabUrgente = habUrgenteSet.has(cellKey) && !isNota;
 
+                    // Empresa warning: guest has empresa history but this reservation isn't marked
+                    // Show on every cell of the reservation (not just check-in) so it's visible today
+                    const empresaWarnName = knownEmpresaMap.get(res?.guest_name?.trim().toLowerCase() ?? '') ?? '';
+                    const isEmpresaWarn = !!res && !res.is_empresa && !isNota && !isRoomChange
+                      && knownEmpresaMap.has(res.guest_name?.trim().toLowerCase())
+                      && !dismissedEmpresaIds.has(String(res.id));
+
                     return (
                       <td
                         key={d}
@@ -2344,7 +2450,7 @@ export default function CalendarPage() {
                               if (selectMode) { toggleCellSelect(res); return; }
                               setCardMenu({ res, x: e.clientX, y: e.clientY, isUrgente: isHabUrgente });
                             }}
-                            className={`w-full h-full rounded-sm md:rounded-lg ${isMobile ? 'px-0.5 py-0.5' : 'px-2 py-1'} text-left transition-all ${cfg?.bg ?? 'bg-gray-400'} ${cfg?.text ?? 'text-white'} ${isHabUrgente ? 'anim-hab-urgente' : highlightCell?.roomId === room.id && highlightCell?.date === dateStr ? 'anim-cell-highlight' : ''} ${
+                            className={`w-full h-full rounded-sm md:rounded-lg ${isMobile ? 'px-0.5 py-0.5' : 'px-2 py-1'} text-left transition-all ${cfg?.bg ?? 'bg-gray-400'} ${cfg?.text ?? 'text-white'} ${isHabUrgente ? 'anim-hab-urgente' : isEmpresaWarn ? 'anim-empresa-warning' : highlightCell?.roomId === room.id && highlightCell?.date === dateStr ? 'anim-cell-highlight' : ''} ${
                               selectMode
                                 ? selectedIds.has(res.id)
                                   ? 'ring-2 ring-white ring-offset-1 ring-offset-transparent brightness-110'
@@ -2491,6 +2597,51 @@ export default function CalendarPage() {
                               className="absolute top-0 right-0 w-0 h-0 pointer-events-none z-10"
                               style={{ borderTop: '9px solid #facc15', borderLeft: '9px solid transparent' }}
                             />
+                          )}
+
+                          {/* ── Empresa warning overlay ── */}
+                          {isEmpresaWarn && !selectMode && (
+                            <div className="absolute top-0 right-0 z-20">
+                              <button
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setEmpresaPromptId(prev => prev === String(res.id) ? null : String(res.id));
+                                }}
+                                className="text-[10px] bg-amber-400 text-amber-900 font-bold rounded-bl-md rounded-tr-sm px-1 py-px leading-none hover:bg-amber-500 transition-colors"
+                                title="¿Es empresa?"
+                              >
+                                🏢?
+                              </button>
+                              {empresaPromptId === String(res.id) && (
+                                <div className="absolute right-0 top-full mt-0.5 bg-white border border-amber-300 rounded-lg shadow-lg p-2 flex flex-col gap-1 min-w-[140px] z-30">
+                                  <div className="text-[10px] font-bold text-amber-700 leading-tight">¿Es empresa?</div>
+                                  {empresaWarnName && (
+                                    <div className="text-[11px] font-extrabold text-blue-700 bg-blue-50 rounded px-1.5 py-0.5 leading-tight break-words">
+                                      🏢 {empresaWarnName}
+                                    </div>
+                                  )}
+                                  <button
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      dismissEmpresaWarning(String(res.id));
+                                    }}
+                                    className="text-[11px] bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded px-2 py-1 text-left transition-colors"
+                                  >
+                                    ✕ No es empresa
+                                  </button>
+                                  <button
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      setEmpresaPromptId(null);
+                                      openEdit(res);
+                                    }}
+                                    className="text-[11px] bg-blue-100 hover:bg-blue-200 text-blue-700 font-semibold rounded px-2 py-1 text-left transition-colors"
+                                  >
+                                    🏢 Sí, editar
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           )}
 
                           {/* ── Selection checkmark ── */}
