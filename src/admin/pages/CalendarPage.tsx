@@ -1,6 +1,9 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Plus, Minus, X, Building2, Trash2, Receipt, CheckSquare, MoreHorizontal } from 'lucide-react';
+import US from 'country-flag-icons/react/3x2/US';
+import FR from 'country-flag-icons/react/3x2/FR';
+import DE from 'country-flag-icons/react/3x2/DE';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { logActivity } from '../../lib/logActivity';
@@ -2366,6 +2369,7 @@ export default function CalendarPage() {
                             className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-white text-[9px] font-bold transition-colors ${colorCls}`}>M</button>
                         );
                       })()}
+                      {['A7','B7','C4'].includes(room.id) && <span data-testid={`no-foreign-icon-${room.id}`} title="No asignar a extranjeros (poco ventilada)" className="inline-flex items-center gap-0.5"><US className="w-3.5 h-auto rounded-[2px]" /><FR className="w-3.5 h-auto rounded-[2px]" /><DE className="w-3.5 h-auto rounded-[2px]" /><span className="text-[11px]">🚫</span></span>}
                     </div>
                     <div className="hidden md:block text-xs text-gray-400 truncate mt-0.5">{room.type}</div>
                   </td>
