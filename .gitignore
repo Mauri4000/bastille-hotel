@@ -33,9 +33,18 @@ dist-ssr
 # Scripts with credentials — never commit
 scripts/
 
+# Personal / private data (never commit)
 import_blacklist.py
 LISTA NEGRA.xlsx
 supabase_blacklist.sql
-MauricioDavalos_Logia.docx
-MauricioDavalos_Logia.pdf
 cv_logia.js
+MauricioDavalos*
+/PROYECTO.md
+/PROYECTO_CONTEXTO.md
+/guia_machi_cafeteria.pdf
+
+# One-off tools and old test frameworks (live in their own repos / not part of the app)
+stock-upload/
+e2e/
+bastille-automation/
+/qr-spanish-school.html

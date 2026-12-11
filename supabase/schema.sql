@@ -225,15 +225,10 @@ CREATE POLICY "banknote_all" ON public.banknote_log FOR ALL USING (auth.role() =
 
 
 -- ================================================================
--- DESPUÉS DE CREAR LOS USUARIOS EN AUTHENTICATION → USERS:
--- Ejecutar esto para asignar nombres y rol admin a Mauri
--- (Reemplazar los emails si es necesario)
+-- AFTER CREATING USERS IN AUTHENTICATION → USERS:
+-- Run this to set each user's name and role (replace the placeholders)
 -- ================================================================
 /*
-UPDATE public.profiles SET name = 'Mauri',    role = 'admin'      WHERE email = 'mauri@bastillehotel.bo';
-UPDATE public.profiles SET name = 'Brayan'                         WHERE email = 'brayan@bastillehotel.bo';
-UPDATE public.profiles SET name = 'Jasmine'                        WHERE email = 'jasmine@bastillehotel.bo';
-UPDATE public.profiles SET name = 'Mariana'                        WHERE email = 'mariana@bastillehotel.bo';
-UPDATE public.profiles SET name = 'Guido'                          WHERE email = 'guido@bastillehotel.bo';
-UPDATE public.profiles SET name = 'Eloisa'                         WHERE email = 'eloisa@bastillehotel.bo';
+UPDATE public.profiles SET name = 'Admin Name', role = 'admin'      WHERE email = 'admin@example.com';
+UPDATE public.profiles SET name = 'Staff Name', role = 'recepcion'  WHERE email = 'staff@example.com';
 */
