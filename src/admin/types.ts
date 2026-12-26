@@ -115,6 +115,7 @@ export interface ShiftHandover {
   linen_pillowcases:   number;
   linen_tablecloths:   number;
   linen_duvets:        number;
+  linen_shower_mats:   number;
   created_at: string;
   profiles?: { name: string };
 }

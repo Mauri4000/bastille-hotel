@@ -13,6 +13,7 @@ import DatePicker from '../components/DatePicker';
 import TimePicker from '../components/TimePicker';
 import CustomSelect from '../components/CustomSelect';
 import VitrinaProductPicker from '../components/VitrinaProductPicker';
+import QrPayModal from '../components/QrPayModal';
 
 // ────── helpers ──────
 function toLocalDate(dateStr: string) {
@@ -394,6 +395,10 @@ export default function CalendarPage() {
     prevRoomInfo: null as { room: string; checkin: string; checkout: string; price: number; nights: number; paid: number } | null,
   });
 
+  // QR payment (BNB) for the lodging payment in the checkout popup
+  const [qrModal, setQrModal] = useState<{ amount: number; gloss: string; reservationId: string; roomId: string } | null>(null);
+  const [qrPaidHosp, setQrPaidHosp] = useState<{ paymentId: string; amount: number; voucherId: string | null; mock: boolean } | null>(null);
+
   // Late checkout popup (from card menu)
   const [lateCheckoutModal, setLateCheckoutModal] = useState<{
     res: Reservation; time: string; extra_price: string; caja: string;
@@ -410,6 +415,7 @@ export default function CalendarPage() {
   // Mascota popup (from card menu)
   const [mascotaModal, setMascotaModal] = useState<{
     res: Reservation; extra_price: string; caja: string;
+    nights: string; unit_price: string;
   } | null>(null);
   const [pendingMascotaPrice, setPendingMascotaPrice] = useState<Record<string, string>>({});
 
@@ -1558,6 +1564,8 @@ export default function CalendarPage() {
       invoice_number: invoice,
     };
 
+    setQrPaidHosp(null);
+    setQrModal(null);
     setCheckoutModal({
       open: true, res,
       departure_time: (res as any).departure_time ?? '',
@@ -4295,22 +4303,37 @@ export default function CalendarPage() {
                                     </button>
                                   </div>
                                 ) : (
-                                  <div className="flex gap-2">
+                                  <div className="flex flex-wrap gap-2 items-center">
                                     <input type="number" min={0} step={0.5}
                                       value={checkoutModal.checkoutHospPayAmt}
                                       onChange={e => setCheckoutModal(m => ({ ...m, checkoutHospPayAmt: e.target.value }))}
                                       placeholder={`${hospPending.toFixed(2)}`}
-                                      className="flex-1 border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-400" />
-                                    <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-shrink-0">
+                                      className="w-24 border border-gray-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-green-400" />
+                                    <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1 min-w-[150px] [&>button]:flex-1 [&>button]:px-2">
                                       <button type="button"
                                         onClick={() => setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'CAJA MAYOR' }))}
                                         className={`px-3 py-1.5 text-xs font-semibold transition-colors ${checkoutModal.checkoutHospPayCaja === 'CAJA MAYOR' ? 'bg-green-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
                                         Efectivo
                                       </button>
                                       <button type="button"
-                                        onClick={() => setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'CUENTA BNB' }))}
-                                        className={`px-3 py-1.5 text-xs font-semibold border-l border-gray-200 transition-colors ${checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' ? 'bg-blue-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
-                                        QR
+                                        onClick={() => {
+                                          const amt = parseFloat(checkoutModal.checkoutHospPayAmt) || hospPending;
+                                          setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'CUENTA BNB', checkoutHospPayAmt: amt > 0 ? String(amt) : m.checkoutHospPayAmt }));
+                                          const alreadyPaid = qrPaidHosp && Math.abs(qrPaidHosp.amount - amt) < 0.005;
+                                          if (amt > 0 && !alreadyPaid && checkoutModal.res) {
+                                            setQrModal({
+                                              amount: amt,
+                                              gloss: `Hab ${checkoutModal.res.room_id} - ${checkoutModal.res.guest_name}`,
+                                              reservationId: checkoutModal.res.id,
+                                              roomId: checkoutModal.res.room_id,
+                                            });
+                                          }
+                                        }}
+                                        className={`px-3 py-1.5 text-xs font-semibold border-l border-gray-200 transition-colors ${
+                                          checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' && qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005
+                                            ? 'bg-green-500 text-white'
+                                            : checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' ? 'bg-blue-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                                        {checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' && qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005 ? '✓ QR' : 'QR'}
                                       </button>
                                       <button type="button"
                                         onClick={() => setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'TARJETA' }))}
@@ -4318,10 +4341,19 @@ export default function CalendarPage() {
                                         Tarjeta
                                       </button>
                                     </div>
-                                    <button onClick={checkoutPayHosp}
-                                      className="px-3 py-1.5 text-xs font-bold bg-green-500 hover:bg-green-400 text-white rounded-lg whitespace-nowrap flex-shrink-0">
-                                      💳 Pagar
-                                    </button>
+                                    {(() => {
+                                      const needsQr = checkoutModal.checkoutHospPayCaja === 'CUENTA BNB';
+                                      const qrOk = !!qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005;
+                                      const blocked = needsQr && !qrOk;
+                                      return (
+                                        <button onClick={async () => { await checkoutPayHosp(); if (needsQr) setQrPaidHosp(null); }}
+                                          disabled={blocked}
+                                          title={blocked ? 'Primero cobra con el QR' : undefined}
+                                          className="px-3 py-1.5 text-xs font-bold bg-green-500 hover:bg-green-400 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg whitespace-nowrap flex-shrink-0">
+                                          💳 Pagar
+                                        </button>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </div>
@@ -4364,13 +4396,13 @@ export default function CalendarPage() {
                           ) : (
                             <>
                               <p className="text-xs text-orange-600 mb-1">Sin cargo registrado — registrar ahora:</p>
-                              <div className="flex gap-2 items-center">
+                              <div className="flex flex-wrap gap-2 items-center">
                                 <input type="number" min={0} step={0.5}
                                   value={checkoutModal.checkoutEarlyPayAmt}
                                   onChange={e => setCheckoutModal(m => ({ ...m, checkoutEarlyPayAmt: e.target.value }))}
                                   placeholder="Monto Bs."
-                                  className="flex-1 border border-orange-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-shrink-0">
+                                  className="w-24 border border-orange-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
+                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1 min-w-[150px] [&>button]:flex-1 [&>button]:px-2">
                                   <button type="button"
                                     onClick={() => setCheckoutModal(m => ({ ...m, checkoutEarlyPayCaja: 'CAJA MAYOR' }))}
                                     className={`px-3 py-1.5 text-xs font-semibold transition-colors ${checkoutModal.checkoutEarlyPayCaja === 'CAJA MAYOR' ? 'bg-green-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
@@ -4429,13 +4461,13 @@ export default function CalendarPage() {
                           ) : (
                             <>
                               <p className="text-xs text-teal-600 mb-1">Sin cargo registrado — registrar ahora:</p>
-                              <div className="flex gap-2 items-center">
+                              <div className="flex flex-wrap gap-2 items-center">
                                 <input type="number" min={0} step={0.5}
                                   value={checkoutModal.checkoutMascotaPayAmt}
                                   onChange={e => setCheckoutModal(m => ({ ...m, checkoutMascotaPayAmt: e.target.value }))}
                                   placeholder="Monto Bs."
-                                  className="flex-1 border border-teal-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400" />
-                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-shrink-0">
+                                  className="w-24 border border-teal-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400" />
+                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1 min-w-[150px] [&>button]:flex-1 [&>button]:px-2">
                                   <button type="button"
                                     onClick={() => setCheckoutModal(m => ({ ...m, checkoutMascotaPayCaja: 'CAJA MAYOR' }))}
                                     className={`px-3 py-1.5 text-xs font-semibold transition-colors ${checkoutModal.checkoutMascotaPayCaja === 'CAJA MAYOR' ? 'bg-green-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
@@ -4494,13 +4526,13 @@ export default function CalendarPage() {
                           ) : (
                             <>
                               <p className="text-xs text-yellow-700">Sin cargo registrado — registrar ahora:</p>
-                              <div className="flex gap-2 items-center">
+                              <div className="flex flex-wrap gap-2 items-center">
                                 <input type="number" min={0} step={0.5}
                                   value={checkoutModal.checkoutDesayunoPayAmt}
                                   onChange={e => setCheckoutModal(m => ({ ...m, checkoutDesayunoPayAmt: e.target.value }))}
                                   placeholder="Monto Bs."
                                   className="w-24 border border-yellow-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-yellow-400" />
-                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1">
+                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1 min-w-[150px]">
                                   <button type="button"
                                     onClick={() => setCheckoutModal(m => ({ ...m, checkoutDesayunoPayCaja: 'CAJA MAYOR' }))}
                                     className={`flex-1 py-1.5 text-xs font-semibold transition-colors ${checkoutModal.checkoutDesayunoPayCaja === 'CAJA MAYOR' ? 'bg-green-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
@@ -4561,13 +4593,13 @@ export default function CalendarPage() {
                           ) : (
                             <>
                               <p className="text-xs text-purple-600 mb-1">Sin cargo registrado — registrar ahora:</p>
-                              <div className="flex gap-2 items-center">
+                              <div className="flex flex-wrap gap-2 items-center">
                                 <input type="number" min={0} step={0.5}
                                   value={checkoutModal.checkoutLatePayAmt}
                                   onChange={e => setCheckoutModal(m => ({ ...m, checkoutLatePayAmt: e.target.value }))}
                                   placeholder="Monto Bs."
-                                  className="flex-1 border border-purple-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400" />
-                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-shrink-0">
+                                  className="w-24 border border-purple-200 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400" />
+                                <div className="flex rounded-lg overflow-hidden border border-gray-200 flex-1 min-w-[150px] [&>button]:flex-1 [&>button]:px-2">
                                   <button type="button"
                                     onClick={() => setCheckoutModal(m => ({ ...m, checkoutLatePayCaja: 'CAJA MAYOR' }))}
                                     className={`px-3 py-1.5 text-xs font-semibold transition-colors ${checkoutModal.checkoutLatePayCaja === 'CAJA MAYOR' ? 'bg-green-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
@@ -4818,7 +4850,14 @@ export default function CalendarPage() {
                 className="w-full text-left px-4 py-2 text-sm font-semibold text-orange-600 hover:bg-orange-50">
                 🌅 Early Check-in
               </button>
-              <button onClick={() => { setMascotaModal({ res: cardMenu.res, extra_price: '', caja: 'CAJA MAYOR' }); setCardMenu(null); }}
+              <button onClick={() => {
+                const rr = cardMenu.res;
+                const defNights = (rr.check_in && rr.check_out)
+                  ? Math.max(1, Math.round((new Date(rr.check_out + 'T00:00:00').getTime() - new Date(rr.check_in + 'T00:00:00').getTime()) / 86400000))
+                  : 1;
+                setMascotaModal({ res: rr, extra_price: '', caja: 'CAJA MAYOR', nights: String(defNights), unit_price: '' });
+                setCardMenu(null);
+              }}
                 className="w-full text-left px-4 py-2 text-sm font-semibold text-teal-600 hover:bg-teal-50">
                 🐾 Mascota
               </button>
@@ -5513,6 +5552,17 @@ export default function CalendarPage() {
       )}
 
       {/* ── Late Checkout popup ── */}
+      {qrModal && (
+        <QrPayModal
+          amount={qrModal.amount}
+          gloss={qrModal.gloss}
+          reservationId={qrModal.reservationId}
+          roomId={qrModal.roomId}
+          onPaid={r => setQrPaidHosp({ paymentId: r.paymentId, amount: r.amount, voucherId: r.voucherId, mock: r.mock })}
+          onClose={() => setQrModal(null)}
+        />
+      )}
+
       {lateCheckoutModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm">
@@ -5664,16 +5714,34 @@ export default function CalendarPage() {
               </button>
             </div>
             <div className="px-6 py-5 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">Monto a cobrar (Bs.)</label>
-                <input
-                  type="number" min={0} step={0.5}
-                  value={mascotaModal.extra_price}
-                  onChange={e => setMascotaModal(m => m ? { ...m, extra_price: e.target.value } : m)}
-                  placeholder="0.00"
-                  className="w-full border border-teal-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400"
-                  autoFocus
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Noches</label>
+                  <input
+                    type="number" min={1} step={1}
+                    value={mascotaModal.nights}
+                    onChange={e => setMascotaModal(m => m ? { ...m, nights: e.target.value } : m)}
+                    placeholder="1"
+                    className="w-full border border-teal-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Precio por noche (Bs.)</label>
+                  <input
+                    type="number" min={0} step={0.5}
+                    value={mascotaModal.unit_price}
+                    onChange={e => setMascotaModal(m => m ? { ...m, unit_price: e.target.value } : m)}
+                    placeholder="0.00"
+                    className="w-full border border-teal-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400"
+                    autoFocus
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between bg-teal-50 border border-teal-100 rounded-xl px-4 py-3">
+                <span className="text-sm font-medium text-teal-800">Total a cobrar</span>
+                <span className="text-lg font-bold text-teal-700">
+                  Bs. {((parseFloat(mascotaModal.nights) || 0) * (parseFloat(mascotaModal.unit_price) || 0)).toFixed(2)}
+                </span>
               </div>
               <div className="bg-teal-50 border border-teal-100 rounded-xl px-4 py-3 text-xs text-teal-600">
                 💡 El pago se registra desde el popup de <strong>Check out</strong>
@@ -5691,8 +5759,9 @@ export default function CalendarPage() {
                     has_pet: true,
                     updated_at: new Date().toISOString(),
                   }).eq('id', r.id);
-                  if (mascotaModal.extra_price) {
-                    setPendingMascotaPrice(prev => ({ ...prev, [r.id]: mascotaModal.extra_price }));
+                  const mascotaTotal = (parseFloat(mascotaModal.nights) || 0) * (parseFloat(mascotaModal.unit_price) || 0);
+                  if (mascotaTotal > 0) {
+                    setPendingMascotaPrice(prev => ({ ...prev, [r.id]: mascotaTotal.toFixed(2) }));
                   }
                   logActivity(profile?.id, profile?.name, 'Reserva editada', 'reservation', r.id, `Mascota ${r.room_id} — ${r.guest_name}`);
                   setMascotaModal(null);

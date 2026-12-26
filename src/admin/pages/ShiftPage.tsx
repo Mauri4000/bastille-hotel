@@ -16,11 +16,12 @@ const LINEN_ITEMS = [
   { key: 'linen_pillowcases',   label: 'Fundas',            emoji: '💤' },
   { key: 'linen_tablecloths',   label: 'Manteles',          emoji: '🍽️' },
   { key: 'linen_duvets',        label: 'Edredones',         emoji: '❄️' },
+  { key: 'linen_shower_mats',   label: 'Tapetes de ducha',  emoji: '🚿' },
 ] as const;
 
-function linenTotal(r: { linen_towels_large?: number; linen_towels_small?: number; linen_sheets_large?: number; linen_sheets_small?: number; linen_pillowcases?: number; linen_tablecloths?: number; linen_duvets?: number }): number {
+function linenTotal(r: { linen_towels_large?: number; linen_towels_small?: number; linen_sheets_large?: number; linen_sheets_small?: number; linen_pillowcases?: number; linen_tablecloths?: number; linen_duvets?: number; linen_shower_mats?: number }): number {
   return (r.linen_towels_large ?? 0) + (r.linen_towels_small ?? 0) + (r.linen_sheets_large ?? 0) +
-    (r.linen_sheets_small ?? 0) + (r.linen_pillowcases ?? 0) + (r.linen_tablecloths ?? 0) + (r.linen_duvets ?? 0);
+    (r.linen_sheets_small ?? 0) + (r.linen_pillowcases ?? 0) + (r.linen_tablecloths ?? 0) + (r.linen_duvets ?? 0) + (r.linen_shower_mats ?? 0);
 }
 
 const emptyForm = {
@@ -40,6 +41,7 @@ const emptyForm = {
   linen_pillowcases:       '0',
   linen_tablecloths:       '0',
   linen_duvets:            '0',
+  linen_shower_mats:       '0',
 };
 
 const emptyFinalForm = {
@@ -186,6 +188,7 @@ export default function ShiftPage() {
       linen_pillowcases:       String(r.linen_pillowcases ?? 0),
       linen_tablecloths:       String(r.linen_tablecloths ?? 0),
       linen_duvets:            String(r.linen_duvets ?? 0),
+      linen_shower_mats:       String(r.linen_shower_mats ?? 0),
     });
     setFormError('');
     setInitialSaved(false);
@@ -272,6 +275,7 @@ export default function ShiftPage() {
       linen_pillowcases:       n(form.linen_pillowcases),
       linen_tablecloths:       n(form.linen_tablecloths),
       linen_duvets:            n(form.linen_duvets),
+      linen_shower_mats:       n(form.linen_shower_mats),
     };
     const { error } = editId
       ? await supabase.from('shift_handover').update(payload).eq('id', editId)
