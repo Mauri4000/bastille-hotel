@@ -13,7 +13,6 @@ import DatePicker from '../components/DatePicker';
 import TimePicker from '../components/TimePicker';
 import CustomSelect from '../components/CustomSelect';
 import VitrinaProductPicker from '../components/VitrinaProductPicker';
-import QrPayModal from '../components/QrPayModal';
 
 // ────── helpers ──────
 function toLocalDate(dateStr: string) {
@@ -396,8 +395,6 @@ export default function CalendarPage() {
   });
 
   // QR payment (BNB) for the lodging payment in the checkout popup
-  const [qrModal, setQrModal] = useState<{ amount: number; gloss: string; reservationId: string; roomId: string } | null>(null);
-  const [qrPaidHosp, setQrPaidHosp] = useState<{ paymentId: string; amount: number; voucherId: string | null; mock: boolean } | null>(null);
 
   // Late checkout popup (from card menu)
   const [lateCheckoutModal, setLateCheckoutModal] = useState<{
@@ -1564,8 +1561,6 @@ export default function CalendarPage() {
       invoice_number: invoice,
     };
 
-    setQrPaidHosp(null);
-    setQrModal(null);
     setCheckoutModal({
       open: true, res,
       departure_time: (res as any).departure_time ?? '',
@@ -4316,24 +4311,9 @@ export default function CalendarPage() {
                                         Efectivo
                                       </button>
                                       <button type="button"
-                                        onClick={() => {
-                                          const amt = parseFloat(checkoutModal.checkoutHospPayAmt) || hospPending;
-                                          setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'CUENTA BNB', checkoutHospPayAmt: amt > 0 ? String(amt) : m.checkoutHospPayAmt }));
-                                          const alreadyPaid = qrPaidHosp && Math.abs(qrPaidHosp.amount - amt) < 0.005;
-                                          if (amt > 0 && !alreadyPaid && checkoutModal.res) {
-                                            setQrModal({
-                                              amount: amt,
-                                              gloss: `Hab ${checkoutModal.res.room_id} - ${checkoutModal.res.guest_name}`,
-                                              reservationId: checkoutModal.res.id,
-                                              roomId: checkoutModal.res.room_id,
-                                            });
-                                          }
-                                        }}
-                                        className={`px-3 py-1.5 text-xs font-semibold border-l border-gray-200 transition-colors ${
-                                          checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' && qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005
-                                            ? 'bg-green-500 text-white'
-                                            : checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' ? 'bg-blue-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
-                                        {checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' && qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005 ? '✓ QR' : 'QR'}
+                                        onClick={() => setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'CUENTA BNB' }))}
+                                        className={`px-3 py-1.5 text-xs font-semibold border-l border-gray-200 transition-colors ${checkoutModal.checkoutHospPayCaja === 'CUENTA BNB' ? 'bg-blue-500 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+                                        QR
                                       </button>
                                       <button type="button"
                                         onClick={() => setCheckoutModal(m => ({ ...m, checkoutHospPayCaja: 'TARJETA' }))}
@@ -4341,19 +4321,10 @@ export default function CalendarPage() {
                                         Tarjeta
                                       </button>
                                     </div>
-                                    {(() => {
-                                      const needsQr = checkoutModal.checkoutHospPayCaja === 'CUENTA BNB';
-                                      const qrOk = !!qrPaidHosp && Math.abs(qrPaidHosp.amount - (parseFloat(checkoutModal.checkoutHospPayAmt) || 0)) < 0.005;
-                                      const blocked = needsQr && !qrOk;
-                                      return (
-                                        <button onClick={async () => { await checkoutPayHosp(); if (needsQr) setQrPaidHosp(null); }}
-                                          disabled={blocked}
-                                          title={blocked ? 'Primero cobra con el QR' : undefined}
-                                          className="px-3 py-1.5 text-xs font-bold bg-green-500 hover:bg-green-400 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg whitespace-nowrap flex-shrink-0">
-                                          💳 Pagar
-                                        </button>
-                                      );
-                                    })()}
+                                    <button onClick={checkoutPayHosp}
+                                      className="px-3 py-1.5 text-xs font-bold bg-green-500 hover:bg-green-400 text-white rounded-lg whitespace-nowrap flex-shrink-0">
+                                      💳 Pagar
+                                    </button>
                                   </div>
                                 )}
                               </div>
@@ -5552,17 +5523,6 @@ export default function CalendarPage() {
       )}
 
       {/* ── Late Checkout popup ── */}
-      {qrModal && (
-        <QrPayModal
-          amount={qrModal.amount}
-          gloss={qrModal.gloss}
-          reservationId={qrModal.reservationId}
-          roomId={qrModal.roomId}
-          onPaid={r => setQrPaidHosp({ paymentId: r.paymentId, amount: r.amount, voucherId: r.voucherId, mock: r.mock })}
-          onClose={() => setQrModal(null)}
-        />
-      )}
-
       {lateCheckoutModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm">

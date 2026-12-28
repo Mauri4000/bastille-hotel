@@ -149,6 +149,13 @@ const emptyForm = {
   notes:       '',
 };
 
+/** Convierte un timestamp ISO (UTC) a 'YYYY-MM-DDTHH:MM' en HORA LOCAL, igual que date+time de las transacciones. */
+function toLocalTs(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 export default function TransactionsPage() {
   const { profile } = useAuth();
   const navigate = useNavigate();
@@ -394,7 +401,7 @@ export default function TransactionsPage() {
       return da < db ? -1 : da > db ? 1 : 0;
     });
     // Snapshot correction: when we reach the snapshot timestamp, force run = snapshot.amount
-    const snapTs = tabSnapshot ? tabSnapshot.created_at.slice(0, 16) : null; // 'YYYY-MM-DDTHH:MM'
+    const snapTs = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null; // 'YYYY-MM-DDTHH:MM' en hora local
     let run = 0;
     let snapApplied = !snapTs;
     const bm: Record<string, number> = {};
@@ -415,14 +422,41 @@ export default function TransactionsPage() {
   async function saveSnapshot() {
     setSavingSnapshot(true);
     const vals = Object.values(balanceMap);
-    const currentBal = vals.length ? vals[vals.length - 1] : 0;
+    let currentBal = vals.length ? vals[vals.length - 1] : 0;
+    let createdAt: string | undefined;
+    // Si se verificó contra un Excel del banco, el cuadre se fija al cierre del último día del Excel
+    // (23:59:59), con el saldo de ese momento. Así lo posterior queda por verificar con el siguiente Excel.
+    if (activeTab === 'bnb' && bnbLastDate) {
+      const sortedAsc = [...filtered].sort((a, b) => {
+        const da = a.date + (a.time ?? '');
+        const db = b.date + (b.time ?? '');
+        return da < db ? -1 : da > db ? 1 : 0;
+      });
+      let balAtCut: number | null = null;
+      for (const t of sortedAsc) {
+        if ((t.date ?? '').slice(0, 10) <= bnbLastDate && balanceMap[t.id] !== undefined) balAtCut = balanceMap[t.id];
+      }
+      if (balAtCut !== null) {
+        currentBal = balAtCut;
+        createdAt = new Date(`${bnbLastDate}T23:59:59`).toISOString();
+      }
+    }
     // Delete existing snapshot for this tab first (replace, not accumulate)
     if (tabSnapshot) await supabase.from('balance_snapshots').delete().eq('id', tabSnapshot.id);
     const { data, error } = await supabase.from('balance_snapshots').insert({
       tab: activeTab, amount: currentBal, created_by: profile?.name ?? null,
+      ...(createdAt ? { created_at: createdAt } : {}),
     }).select().single();
     setSavingSnapshot(false);
-    if (!error && data) setTabSnapshot(data as BalanceSnapshot);
+    if (!error && data) {
+      setTabSnapshot(data as BalanceSnapshot);
+      // El Excel ya quedó absorbido por el cuadre: limpiar las barras de verificación (quedarían desfasadas)
+      if (createdAt) {
+        setBnbIngresosError(''); setBnbIngresosTotal(null); setBnbIngresosRows([]); setBnbShowDiff(false);
+        setBnbEgresosError('');  setBnbEgresosTotal(null);  setBnbEgresosRows([]);  setBnbEgrAnalysis(null);
+        setBnbIngAnalysis(null); setBnbLastDate(null);
+      }
+    }
   }
 
   async function deleteSnapshot(id: string) {
@@ -597,7 +631,17 @@ export default function TransactionsPage() {
   const bnbFileRef = useRef<HTMLInputElement>(null);
 
   // ── BNB ingresos verification ──
-  interface BnbCreditRow { fecha: string; detalle: string; monto: number; }
+  interface BnbCreditRow { fecha: string; hora: string; detalle: string; monto: number; payer: string; extra: string; }
+
+  // Normaliza horas tipo "9:05:00" o "09:05" a "HH:MM"
+  function normHora(h: string): string {
+    const m = (h ?? '').match(/(\d{1,2}):(\d{2})/);
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+  }
+  // Timestamp local 'YYYY-MM-DDTHH:MM' de una fila del banco (sin hora => fin del día, para no excluirla)
+  function bankRowTs(fecha: string, hora: string): string {
+    return `${toIsoDate(fecha)}T${normHora(hora) || '23:59'}`;
+  }
 
   const [bnbIngresosTotal,   setBnbIngresosTotal]   = useState<number | null>(null);
   const [bnbIngresosRows,    setBnbIngresosRows]    = useState<BnbCreditRow[]>([]);
@@ -617,7 +661,16 @@ export default function TransactionsPage() {
   const [bnbEgrDeleteIds,     setBnbEgrDeleteIds]     = useState<Set<string>>(new Set());
   const [bnbEgrDeleting,      setBnbEgrDeleting]      = useState(false);
   const bnbEgresosRef = useRef<HTMLInputElement>(null);
+  // ── Detalle de ingresos (créditos del banco vs ingresos del sistema) ──
+  interface IngAnalysisRow { fecha: string; hora: string; detalle: string; monto: number; payer: string; extra: string; status: 'ok' | 'date_diff' | 'combined' | 'missing'; sysDate: string; sysBy: string; hint: string; combo: string; }
+  interface IngSurplusRow  { id: string; date: string; time: string; description: string; amount: number; by: string; }
+  const [bnbIngModalOpen, setBnbIngModalOpen] = useState(false);
+  const [bnbIngAnalysis,  setBnbIngAnalysis]  = useState<{ rows: IngAnalysisRow[]; surplus: IngSurplusRow[] } | null>(null);
+  // Última fecha (YYYY-MM-DD) que trae el extracto del BNB: lo posterior en el sistema aún no puede estar en el banco
+  const [bnbLastDate, setBnbLastDate] = useState<string | null>(null);
   // Adjustment ingreso to close the BNB ingresos difference
+  // Ajuste rápido de diferencias menores (modal de confirmación)
+  const [bnbQuickAdj, setBnbQuickAdj] = useState<{ amount: number; date: string; saving: boolean } | null>(null);
   const [bnbAdjForm, setBnbAdjForm] = useState<{ open: boolean; desc: string; cat: string; saving: boolean } | null>(null);
 
   // Auto-detect saldo inicial BNB from "SALDO DEL MES ANTERIOR" transaction
@@ -652,8 +705,11 @@ export default function TransactionsPage() {
 
   function computeEgrAnalysis() {
     // Always use all BNB egresos from transactions, regardless of active tab
+    const snapLocal = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
     const sysPool = transactions
       .filter(t => t.type === 'egreso' && t.caja === 'CUENTA BNB')
+      .filter(t => !snapLocal || `${t.date}T${(t.time ?? '').slice(0, 5) || '00:00'}` >= snapLocal)
+      .filter(t => !bnbLastDate || (t.date ?? '').slice(0, 10) <= bnbLastDate)
       .map(t => ({ id: t.id, amount: Math.round(t.amount * 100) / 100, date: t.date ?? '', description: t.description ?? '', used: false }));
 
     // Two-pass: exact (amount + date) first, then amount-only for leftovers
@@ -695,12 +751,150 @@ export default function TransactionsPage() {
     setBnbEgrModalOpen(true);
   }
 
+  async function computeIngAnalysis() {
+    const snapLocal = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
+    const tsOf = (t: { date: string; time?: string | null }) => `${(t.date ?? '').slice(0, 10)}T${(t.time ?? '').slice(0, 5) || '00:00'}`;
+    const dayDiff = (a: string, b: string) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 86400000;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const STOP = new Set(['del', 'los', 'las', 'con', 'por', 'sas', 'srl', 'ltda']);
+    const tokens = (str: string) => Array.from(new Set(
+      (str ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !STOP.has(w))));
+    const shared = (a: string[], b: string[]) => a.filter(x => b.includes(x)).length;
+
+    const sysPool = transactions
+      .filter(t => t.type === 'ingreso' && t.caja === 'CUENTA BNB' && !isShiftRef(t) && (!snapLocal || tsOf(t) >= snapLocal) && (!bnbLastDate || (t.date ?? '').slice(0, 10) <= bnbLastDate))
+      .map(t => ({ id: t.id, amount: r2(t.amount), date: (t.date ?? '').slice(0, 10), time: (t.time ?? '').slice(0, 5), description: t.description ?? '', by: t.profiles?.name ?? '—', resId: t.reservation_id ?? '', room: t.room_id ?? '', used: false }));
+    const otherPool = transactions
+      .filter(t => t.type === 'ingreso' && t.caja !== 'CUENTA BNB' && !isShiftRef(t) && (!snapLocal || (t.date ?? '').slice(0, 10) >= snapLocal.slice(0, 10)))
+      .map(t => ({ amount: r2(t.amount), date: (t.date ?? '').slice(0, 10), description: t.description ?? '', caja: t.caja, by: t.profiles?.name ?? '—', resId: t.reservation_id ?? '' }));
+
+    const pending = bnbIngresosRows.map(r => ({
+      ...r, amount: r2(r.monto), isoDate: toIsoDate(r.fecha),
+      status: 'missing' as 'ok' | 'date_diff' | 'combined' | 'missing', sysDate: '', sysBy: '', hint: '', combo: '',
+    }));
+
+    // Huéspedes alojados en el rango de fechas de los créditos (para cruzar por nombre del pagador)
+    type ResLite = { id: string; room_id: string; guest_id?: string | null; guest_name: string; check_in: string; check_out: string; additional_guests?: { name?: string }[] | null };
+    let reservas: ResLite[] = [];
+    if (pending.length) {
+      const dates = pending.map(r => r.isoDate).filter(Boolean).sort();
+      const minD = new Date(dates[0]); minD.setDate(minD.getDate() - 7);
+      const maxD = new Date(dates[dates.length - 1]); maxD.setDate(maxD.getDate() + 4);
+      const { data } = await supabase.from('reservations')
+        .select('id, room_id, guest_id, guest_name, check_in, check_out, additional_guests')
+        .lte('check_in', maxD.toISOString().slice(0, 10))
+        .gte('check_out', minD.toISOString().slice(0, 10));
+      reservas = (data ?? []) as ResLite[];
+    }
+    // Huésped registrado (y su empresa) por guest_id: la reserva puede estar a nombre de la empresa
+    const guestNames = new Map<string, string>();
+    const guestIds = Array.from(new Set(reservas.map(r => r.guest_id).filter((x): x is string => !!x)));
+    if (guestIds.length) {
+      const { data: gs } = await supabase.from('guests').select('id, first_name, last_name, company').in('id', guestIds);
+      (gs ?? []).forEach((g: { id: string; first_name: string; last_name: string | null; company: string | null }) =>
+        guestNames.set(g.id, [g.first_name, g.last_name ?? '', g.company ?? ''].join(' ')));
+    }
+    const resTokens = new Map<string, string[]>(reservas.map(r => [
+      r.id, tokens([r.guest_name, guestNames.get(r.guest_id ?? '') ?? '', ...((r.additional_guests ?? []).map(g => g?.name ?? ''))].join(' ')),
+    ]));
+    // Reservas cuyo huésped coincide con el nombre del pagador y que estaban alojadas cerca de la fecha del pago
+    const groupFor = (payer: string, isoDate: string) => {
+      const pt = tokens(payer);
+      if (pt.length < 2) return [];
+      return reservas.filter(r => shared(pt, resTokens.get(r.id) ?? []) >= 2
+        && dayDiff(isoDate, r.check_in) <= 7 + Math.max(0, (new Date(r.check_out).getTime() - new Date(r.check_in).getTime()) / 86400000)
+        && isoDate >= new Date(new Date(r.check_in).getTime() - 7 * 86400000).toISOString().slice(0, 10)
+        && isoDate <= new Date(new Date(r.check_out).getTime() + 3 * 86400000).toISOString().slice(0, 10));
+    };
+
+    // Pasada 1: mismo monto y misma fecha
+    for (const row of pending) {
+      const idx = sysPool.findIndex(s => !s.used && s.amount === row.amount && s.date === row.isoDate);
+      if (idx !== -1) { sysPool[idx].used = true; row.status = 'ok'; row.sysDate = sysPool[idx].date; row.sysBy = sysPool[idx].by; }
+    }
+    // Pasada 2: mismo monto, otra fecha
+    for (const row of pending) {
+      if (row.status !== 'missing') continue;
+      const idx = sysPool.findIndex(s => !s.used && s.amount === row.amount);
+      if (idx !== -1) { sysPool[idx].used = true; row.status = 'date_diff'; row.sysDate = sysPool[idx].date; row.sysBy = sysPool[idx].by; }
+    }
+
+    // Pasada 3: pago combinado (una transferencia que cubre varias habitaciones/registros)
+    const findCombo = (cands: typeof sysPool, target: number) => {
+      const c = cands.slice(0, 24);
+      const n = c.length;
+      for (let size = 2; size <= 5; size++) {
+        const pick = (start: number, left: number, sum: number, acc: number[]): number[] | null => {
+          if (left === 0) return Math.abs(sum - target) < 0.01 ? acc : null;
+          for (let i = start; i <= n - left; i++) {
+            if (sum + c[i].amount > target + 0.01) continue;
+            const r = pick(i + 1, left - 1, sum + c[i].amount, [...acc, i]);
+            if (r) return r;
+          }
+          return null;
+        };
+        const found = pick(0, size, 0, []);
+        if (found) return found.map(i => c[i]);
+      }
+      return null;
+    };
+    for (const row of pending) {
+      if (row.status !== 'missing') continue;
+      const group = groupFor(row.payer, row.isoDate);
+      const groupIds = new Set(group.map(g => g.id));
+      const byGroup = sysPool.filter(s => !s.used && groupIds.has(s.resId));
+      let combo = byGroup.length >= 2 ? findCombo(byGroup, row.amount) : null;
+      let confident = !!combo;
+      if (!combo) {
+        const near = sysPool.filter(s => !s.used && dayDiff(s.date, row.isoDate) <= 2 && s.amount < row.amount);
+        combo = near.length >= 2 ? findCombo(near, row.amount) : null;
+      }
+      if (combo) {
+        combo.forEach(c => { c.used = true; });
+        row.status = 'combined';
+        row.sysBy = Array.from(new Set(combo.map(c => c.by))).join(', ');
+        row.combo = `${confident ? 'Por nombre del pagador' : 'Por suma'}: ` + combo.map(c => `${c.room || '?'} Bs. ${fmt(c.amount)} (${c.by})`).join(' + ');
+      }
+    }
+
+    // Pistas para los que siguen sin match
+    for (const row of pending) {
+      if (row.status !== 'missing') continue;
+      const group = groupFor(row.payer, row.isoDate);
+      const groupIds = new Set(group.map(g => g.id));
+      const rooms = Array.from(new Set(group.map(g => g.room_id))).join(', ');
+      const regBnb = sysPool.filter(s => !s.used && groupIds.has(s.resId));
+      const regOther = otherPool.filter(o => groupIds.has(o.resId));
+      if (group.length) {
+        const sumB = regBnb.reduce((a, b) => a + b.amount, 0);
+        const stays = group.map(g => `${g.room_id}: ${g.guest_name} (${g.check_in} → ${g.check_out})`).join('; ');
+        row.hint = `El pagador coincide con el huésped de ${rooms}. Estadía: ${stays}.`
+          + (regBnb.length ? ` Hay Bs. ${fmt(sumB)} sin enlazar en BNB para esas habitaciones (faltarían Bs. ${fmt(Math.max(0, row.amount - sumB))}).` : '')
+          + (regOther.length ? ` Pagos de esas habitaciones en otra caja: ${regOther.map(o => `${o.caja} Bs. ${fmt(o.amount)}`).join(', ')}.` : '');
+        continue;
+      }
+      const other = otherPool.find(o => Math.abs(o.amount - row.amount) <= 1 && dayDiff(o.date, row.isoDate) <= 2);
+      if (other) { row.hint = `Registrado en ${other.caja}: "${other.description}" (Bs. ${fmt(other.amount)}, ${other.date}) por ${other.by}`; continue; }
+      const partial = sysPool.find(s => !s.used && s.amount < row.amount && dayDiff(s.date, row.isoDate) <= 1);
+      if (partial) row.hint = `¿Registro parcial? "${partial.description}" Bs. ${fmt(partial.amount)} por ${partial.by} (faltarían Bs. ${fmt(row.amount - partial.amount)})`;
+    }
+
+    const rows: IngAnalysisRow[] = pending.map(({ amount: _a, isoDate: _i, ...rest }) => rest as IngAnalysisRow);
+    const surplus: IngSurplusRow[] = sysPool.filter(s => !s.used).map(s => ({
+      id: s.id, date: s.date, time: s.time, description: s.description, amount: s.amount, by: s.by,
+    }));
+    setBnbIngAnalysis({ rows, surplus });
+    setBnbIngModalOpen(true);
+  }
+
   function handleBnbVerifyFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setBnbIngresosError(''); setBnbIngresosTotal(null); setBnbIngresosRows([]); setBnbShowDiff(false);
     setBnbEgresosError('');  setBnbEgresosTotal(null);  setBnbEgresosRows([]);  setBnbEgrAnalysis(null);
+    setBnbLastDate(null);
     const reader = new FileReader();
     reader.onload = ev => {
       try {
@@ -718,6 +912,8 @@ export default function TransactionsPage() {
         const fechaCol   = headers.findIndex(h => h.includes('fecha'));
         const horaCol    = headers.findIndex(h => h.includes('hora'));
         const detalleCol = headers.findIndex(h => h.includes('detalle') || h.includes('descripcion') || h.includes('descripción') || h.includes('concepto'));
+        const adicionalColFound = headers.findIndex(h => h.includes('adicional') || h.includes('dato') || h.includes('ordenante') || h.includes('origen') || h.includes('nombre'));
+        const adicionalCol = adicionalColFound >= 0 ? adicionalColFound : 10;
 
         if (creditoCol < 0 && debitoCol < 0) { setBnbIngresosError('No se encontraron columnas de crédito/débito en el archivo.'); return; }
 
@@ -733,7 +929,17 @@ export default function TransactionsPage() {
           const detalle = detalleCol >= 0 ? String(row[detalleCol] ?? '') : '';
           if (creditoCol >= 0) {
             const val = parseFloat(String(row[creditoCol] ?? '').replace(/,/g, '').trim());
-            if (!isNaN(val) && val > 0) { totalCred += val; credRows.push({ fecha, detalle, monto: val }); }
+            if (!isNaN(val) && val > 0) {
+              totalCred += val;
+              // Texto adicional del banco (suele traer el nombre de quien pagó); si no, todo el texto de la fila
+              const extraCell = String(row[adicionalCol] ?? '').trim();
+              const extra = extraCell || row.map(c => String(c ?? '').trim()).filter(c => c && isNaN(Number(c.replace(/,/g, '')))).join(' | ');
+              // Formato del BNB: "Cuenta Origen: 123. Nombre Originante: APELLIDO NOMBRE. Banco: X. Dato Adicional: Y"
+              // Variantes: "Nombre Originante: X. Banco: …"  /  "Nombre: BARRIGA C.SERGIO" (móvil, sin más campos, con puntos dentro del nombre)
+              const payerMatch = extra.match(/Nombre(?:\s+(?:Originante|Ordenante))?[:\s]+(.+?)(?:\.\s*(?:Banco|Dato|Cuenta|Glosa)\b|\s*\|\s*|$)/i)
+                ?? extra.match(/(?:Ordenante|Remitente)[:\s]+(.+?)(?:\.\s*(?:Banco|Dato|Cuenta)\b|$)/i);
+              credRows.push({ fecha, hora, detalle, monto: val, payer: payerMatch ? payerMatch[1].trim() : '', extra });
+            }
           }
           if (debitoCol >= 0) {
             const val = parseFloat(String(row[debitoCol] ?? '').replace(/,/g, '').trim());
@@ -751,10 +957,23 @@ export default function TransactionsPage() {
           );
           if (posIdx !== -1) { usedRaw.add(i); usedRaw.add(posIdx); }
         }
-        const debRows: BnbDebitRow[] = rawDebits.filter((_, i) => !usedRaw.has(i) && rawDebits[i].monto > 0);
+        let debRows: BnbDebitRow[] = rawDebits.filter((_, i) => !usedRaw.has(i) && rawDebits[i].monto > 0);
+
+        // Última fecha que trae el extracto (el BNB entrega hasta el día anterior)
+        const allBankDates = [...credRows.map(r => toIsoDate(r.fecha)), ...rawDebits.map(r => toIsoDate(r.fecha))].filter(Boolean).sort();
+        setBnbLastDate(allBankDates.length ? allBankDates[allBankDates.length - 1] : null);
+
+        // Si hay cuadre fijado, ignorar todo lo anterior (ya está auditado)
+        const snapLocal = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
+        let credFinal = credRows;
+        if (snapLocal) {
+          credFinal = credRows.filter(r => bankRowTs(r.fecha, r.hora) >= snapLocal);
+          debRows   = debRows.filter(r => bankRowTs(r.fecha, r.hora) >= snapLocal);
+          totalCred = credFinal.reduce((s, r) => s + r.monto, 0);
+        }
         const totalDeb = debRows.reduce((s, r) => s + r.monto, 0);
 
-        if (creditoCol >= 0) { setBnbIngresosTotal(Math.round(totalCred * 100) / 100); setBnbIngresosRows(credRows); }
+        if (creditoCol >= 0) { setBnbIngresosTotal(Math.round(totalCred * 100) / 100); setBnbIngresosRows(credFinal); }
         if (debitoCol  >= 0) { setBnbEgresosTotal(Math.round(totalDeb * 100) / 100);   setBnbEgresosRows(debRows); }
       } catch { setBnbIngresosError('No se pudo leer el archivo.'); }
     };
@@ -1053,6 +1272,14 @@ export default function TransactionsPage() {
     return int.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + dec;
   };
   const fmtAmount = (n: number) => `Bs. ${fmt(n)}`;
+  // Saldo de la tarjeta: en BNB Mauri con cuadre fijado usa el saldo corrido desde el cuadre
+  const cardBalance = (() => {
+    if (activeTab === 'bnb' && tabSnapshot) {
+      const vals = Object.values(balanceMap);
+      if (vals.length) return vals[vals.length - 1];
+    }
+    return balance;
+  })();
 
   return (
     <div className="space-y-5">
@@ -1195,15 +1422,22 @@ export default function TransactionsPage() {
             })()}
             {/* Ingresos verification result */}
             {bnbIngresosTotal !== null && (() => {
-              const saldo     = parseFloat(bnbSaldoInicial) || 0;
+              // Con cuadre fijado: se compara solo lo posterior al cuadre, partiendo del saldo del cuadre
+              const snapLocal  = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
+              const afterSnap  = (t: { date: string; time?: string | null }) =>
+                (!snapLocal || `${t.date}T${(t.time ?? '').slice(0, 5) || '00:00'}` >= snapLocal)
+                && (!bnbLastDate || (t.date ?? '').slice(0, 10) <= bnbLastDate);
+              const sysIngresosAfter = filtered.filter(t => t.type === 'ingreso' && afterSnap(t));
+              const saldo     = snapLocal ? tabSnapshot!.amount : (parseFloat(bnbSaldoInicial) || 0);
               const bancoTotal = Math.round((bnbIngresosTotal + saldo) * 100) / 100;
-              const sistTotal  = Math.round(totalIncome * 100) / 100;
+              const sistTotal  = snapLocal
+                ? Math.round((tabSnapshot!.amount + sysIngresosAfter.reduce((s, t) => s + t.amount, 0)) * 100) / 100
+                : Math.round(totalIncome * 100) / 100;
               const diff       = Math.round((bancoTotal - sistTotal) * 100) / 100;
               const matches    = Math.abs(diff) < 0.01;
 
               // Cross-reference: for each Excel credit row, check if a system ingreso with same amount exists
-              const systemAmounts = filtered
-                .filter(t => t.type === 'ingreso')
+              const systemAmounts = sysIngresosAfter
                 .map(t => Math.round(t.amount * 100) / 100);
               const unmatched = bnbIngresosRows.filter(r => {
                 const idx = systemAmounts.indexOf(Math.round(r.monto * 100) / 100);
@@ -1216,8 +1450,9 @@ export default function TransactionsPage() {
                   <div className={`flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs border ${matches ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-300 text-amber-800'}`}>
                     {/* Bank side */}
                     <div className="flex items-center gap-1.5">
-                      <span className="font-semibold opacity-70">🏦 Banco real:</span>
-                      {saldo > 0 && <><span className="text-[10px] opacity-60">saldo {new Date(year, month - 1, 1).toLocaleString('es-ES', { month: 'short' })} {fmt(saldo)} + créd {fmt(bnbIngresosTotal)}</span><span className="opacity-40">=</span></>}
+                      <span className="font-semibold opacity-70">🏦 Banco real{bnbLastDate ? ` (hasta ${bnbLastDate.slice(8, 10)}/${bnbLastDate.slice(5, 7)})` : ''}:</span>
+                      {saldo > 0 && snapLocal && <><span className="text-[10px] opacity-60">cuadre {new Date(tabSnapshot!.created_at).toLocaleString('es-BO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} {fmt(saldo)} + créd {fmt(bnbIngresosTotal)}</span><span className="opacity-40">=</span></>}
+                      {saldo > 0 && !snapLocal && <><span className="text-[10px] opacity-60">saldo {new Date(year, month - 1, 1).toLocaleString('es-ES', { month: 'short' })} {fmt(saldo)} + créd {fmt(bnbIngresosTotal)}</span><span className="opacity-40">=</span></>}
                       <span className={`text-sm font-bold ${matches ? 'text-emerald-800' : 'text-amber-900'}`}>Bs. {fmt(bancoTotal)}</span>
                     </div>
                     <span className="opacity-30">|</span>
@@ -1236,9 +1471,20 @@ export default function TransactionsPage() {
                             {bnbShowDiff ? 'ocultar' : `ver posibles causas (${unmatched.length})`}
                           </button>
                         )}
+                        {diff > 0.01 && diff <= 100 && (
+                          <button
+                            onClick={() => setBnbQuickAdj({
+                              amount: Math.round(diff * 100) / 100,
+                              date: bnbLastDate ?? new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' }),
+                              saving: false,
+                            })}
+                            className="bg-emerald-600 text-white rounded-lg px-2.5 py-1 text-[11px] font-semibold hover:bg-emerald-700 transition-colors whitespace-nowrap"
+                          >⚡ Ajustar Bs. {fmt(diff)}</button>
+                        )}
                       </>
                     )}
                     {matches && <span className="text-emerald-600 font-bold">✓ Cuadra</span>}
+                    <button onClick={computeIngAnalysis} className="ml-2 text-[10px] underline text-blue-600 hover:text-blue-800 whitespace-nowrap">ver detalle</button>
                     <button onClick={() => { setBnbIngresosTotal(null); setBnbIngresosRows([]); setBnbShowDiff(false); }} className="ml-auto opacity-40 hover:opacity-70"><X size={13} /></button>
                   </div>
                   {/* Unmatched cross-reference panel */}
@@ -1291,7 +1537,7 @@ export default function TransactionsPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <span className="text-[10px] text-gray-400">
-                              Bs. {fmt(diff)} · {new Date(year, month + 1, 0).toISOString().split('T')[0]}
+                              Bs. {fmt(diff)} · {bnbLastDate ?? new Date(year, month + 1, 0).toISOString().split('T')[0]}
                             </span>
                             <div className="flex items-center gap-2">
                               <button onClick={() => setBnbAdjForm(null)} disabled={bnbAdjForm.saving} className="text-[10px] text-gray-400 hover:text-gray-600">Cancelar</button>
@@ -1300,7 +1546,7 @@ export default function TransactionsPage() {
                                 onClick={async () => {
                                   setBnbAdjForm(f => f ? { ...f, saving: true } : f);
                                   // Last day of selected month
-                                  const lastDay = new Date(year, month + 1, 0).toISOString().split('T')[0];
+                                  const lastDay = bnbLastDate ?? new Date(year, month + 1, 0).toISOString().split('T')[0];
                                   const payload = {
                                     date:           lastDay,
                                     time:           null,
@@ -1338,7 +1584,14 @@ export default function TransactionsPage() {
             })()}
             {(bnbIngresosError || bnbEgresosError) && <p className="text-red-500 text-xs self-center">{bnbIngresosError || bnbEgresosError}</p>}
             {bnbEgresosTotal !== null && (() => {
-              const sistTotal = Math.round(totalExpense * 100) / 100;
+              const snapLocalE = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
+              const sistTotal = snapLocalE
+                ? Math.round(transactions
+                    .filter(t => t.type === 'egreso' && t.caja === 'CUENTA BNB'
+                      && `${t.date}T${(t.time ?? '').slice(0, 5) || '00:00'}` >= snapLocalE
+                      && (!bnbLastDate || (t.date ?? '').slice(0, 10) <= bnbLastDate))
+                    .reduce((s, t) => s + t.amount, 0) * 100) / 100
+                : Math.round(totalExpense * 100) / 100;
               const diff      = Math.round((bnbEgresosTotal - sistTotal) * 100) / 100;
               const matches   = Math.abs(diff) < 0.01;
               return (
@@ -1457,8 +1710,8 @@ export default function TransactionsPage() {
               <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">
                 {activeTab === 'bnb' ? `BNB Mauri · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_eg' ? `Egresos BNB · ${MONTH_NAMES[month]} ${year}` : activeTab === 'bnb_personal' ? `Personal BNB · ${MONTH_NAMES[month]} ${year}` : `Balance ${MONTH_NAMES[month]} ${year}`}
               </p>
-              <p className={`text-3xl sm:text-5xl font-bold tracking-tight ${balance >= 0 ? 'text-gray-900' : 'text-red-500'}`}>
-                {balance < 0 && '−'}Bs. {fmt(Math.abs(balance))}
+              <p className={`text-3xl sm:text-5xl font-bold tracking-tight ${cardBalance >= 0 ? 'text-gray-900' : 'text-red-500'}`}>
+                {cardBalance < 0 && '−'}Bs. {fmt(Math.abs(cardBalance))}
               </p>
             </div>
           </div>
@@ -1558,7 +1811,7 @@ export default function TransactionsPage() {
                   <tbody ref={tableBodyRef} className="divide-y divide-gray-200">
                     {(() => {
                       // Insert snapshot divider row at the right position (between before/after snapshot)
-                      const snapTs = tabSnapshot ? tabSnapshot.created_at.slice(0, 16) : null;
+                      const snapTs = tabSnapshot ? toLocalTs(tabSnapshot.created_at) : null;
                       let snapInserted = !snapTs;
                       const rows: React.ReactNode[] = [];
                       for (const t of filtered) {
@@ -2110,6 +2363,116 @@ export default function TransactionsPage() {
                 className="px-5 py-2 text-sm font-semibold bg-red-500 hover:bg-red-400 text-white rounded-lg">
                 Eliminar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ── BNB Ingresos Verification Modal ── */}
+      {bnbQuickAdj && (
+        <div className="fixed inset-0 z-[320] flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" onClick={() => !bnbQuickAdj.saving && setBnbQuickAdj(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-6 pt-6 pb-4 text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-2xl">⚡</div>
+              <h3 className="text-base font-bold text-gray-800">Ajustar diferencia del banco</h3>
+              <p className="mt-1 text-xs text-gray-500">Se registrará un ingreso de ajuste en BNB para cuadrar.</p>
+              <p className="mt-4 text-3xl font-bold tracking-tight text-emerald-600">Bs. {fmt(bnbQuickAdj.amount)}</p>
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-gray-50 px-3 py-1.5 text-[11px] text-gray-500">
+                <span>📅</span><span>Fecha: <strong className="text-gray-700">{bnbQuickAdj.date.split('-').reverse().join('/')}</strong></span>
+                <span className="opacity-40">·</span><span>Ajuste BNB — diferencia menor</span>
+              </div>
+            </div>
+            <div className="flex gap-2 border-t border-gray-100 bg-gray-50 px-6 py-3">
+              <button
+                disabled={bnbQuickAdj.saving}
+                onClick={() => setBnbQuickAdj(null)}
+                className="flex-1 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50"
+              >Cancelar</button>
+              <button
+                disabled={bnbQuickAdj.saving}
+                onClick={async () => {
+                  setBnbQuickAdj(q => q ? { ...q, saving: true } : q);
+                  const { data, error } = await supabase.from('transactions').insert({
+                    date: bnbQuickAdj.date, time: null, type: 'ingreso', amount: bnbQuickAdj.amount,
+                    category: INCOME_CATEGORIES[0] ?? '', caja: 'CUENTA BNB',
+                    description: 'Ajuste BNB — diferencia menor', responsible_id: profile?.id ?? null, notes: null, room_id: null,
+                  }).select().single();
+                  if (error) { alert('Error: ' + error.message); setBnbQuickAdj(q => q ? { ...q, saving: false } : q); return; }
+                  if (data) setTransactions(prev => [data, ...prev]);
+                  setBnbQuickAdj(null);
+                }}
+                className="flex-1 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow transition-colors hover:bg-emerald-700 disabled:opacity-50"
+              >{bnbQuickAdj.saving ? 'Guardando…' : 'Registrar ajuste'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bnbIngModalOpen && bnbIngAnalysis && (
+        <div className="fixed inset-0 z-[310] flex items-center justify-center p-4 bg-black/60">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+              <div>
+                <h2 className="text-base font-bold text-gray-800">Verificación de ingresos</h2>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  {bnbIngAnalysis.rows.filter(r => r.status === 'ok').length} coinciden &nbsp;·&nbsp;
+                  {bnbIngAnalysis.rows.filter(r => r.status === 'combined').length} pagos combinados &nbsp;·&nbsp;
+                  {bnbIngAnalysis.rows.filter(r => r.status === 'date_diff').length} fecha distinta &nbsp;·&nbsp;
+                  {bnbIngAnalysis.rows.filter(r => r.status === 'missing').length} faltan en sistema &nbsp;·&nbsp;
+                  {bnbIngAnalysis.surplus.length} solo en sistema
+                </p>
+              </div>
+              <button onClick={() => setBnbIngModalOpen(false)} className="text-gray-400 hover:text-gray-700"><X size={18} /></button>
+            </div>
+            <div className="overflow-y-auto flex-1 px-5 py-3 space-y-4">
+              <div>
+                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">Créditos del banco ({bnbIngAnalysis.rows.length})</p>
+                <div className="divide-y divide-gray-100">
+                  {[...bnbIngAnalysis.rows]
+                    .sort((a, b) => (a.status === 'ok' ? 1 : 0) - (b.status === 'ok' ? 1 : 0))
+                    .map((r, i) => (
+                    <div key={i} className={`py-1.5 text-xs ${r.status === 'ok' ? 'text-gray-500' : r.status === 'combined' ? 'text-sky-700' : r.status === 'date_diff' ? 'text-amber-700' : 'text-red-700'}`}>
+                      <div className="flex items-center gap-3">
+                        <span className="text-base leading-none">{r.status === 'ok' ? '✅' : r.status === 'combined' ? '🔗' : r.status === 'date_diff' ? '🟡' : '👁️'}</span>
+                        <span className="font-mono text-gray-400 w-28 shrink-0">{r.fecha} {r.hora && <span className="text-gray-300">{normHora(r.hora)}</span>}</span>
+                        <span className="flex-1 truncate">{r.payer ? `👤 ${r.payer}` : (r.detalle || '—')}</span>
+                        <span className="font-bold w-24 text-right">Bs. {fmt(r.monto)}</span>
+                        <span className="text-[10px] w-28 text-right shrink-0 truncate">
+                          {r.status === 'ok' && <span className="text-gray-300">{r.sysBy}</span>}
+                          {r.status === 'combined' && <span className="text-sky-500">combinado</span>}
+                          {r.status === 'date_diff' && <span className="text-amber-500">sis: {r.sysDate} · {r.sysBy}</span>}
+                          {r.status === 'missing' && <span className="text-red-400">no registrado</span>}
+                        </span>
+                      </div>
+                      {r.status !== 'ok' && !r.payer && r.extra && (
+                        <p className="ml-9 mt-0.5 text-[10px] text-gray-400 truncate" title={r.extra}>Texto del banco: {r.extra}</p>
+                      )}
+                      {r.combo && <p className="ml-9 mt-0.5 text-[11px] text-sky-600">🔗 {r.combo}</p>}
+                      {r.hint && <p className="ml-9 mt-0.5 text-[11px] text-purple-600">💡 {r.hint}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {bnbIngAnalysis.surplus.length > 0 && (
+                <div>
+                  <p className="text-[10px] font-bold text-purple-400 uppercase tracking-wider mb-2">
+                    Registrados como BNB pero que no están en el banco ({bnbIngAnalysis.surplus.length})
+                  </p>
+                  <div className="divide-y divide-gray-100">
+                    {bnbIngAnalysis.surplus.map(s => (
+                      <div key={s.id} className="flex items-center gap-3 py-1.5 text-xs text-purple-700">
+                        <span className="text-base leading-none">⚠️</span>
+                        <span className="font-mono text-gray-400 w-28 shrink-0">{s.date} {s.time}</span>
+                        <span className="flex-1 truncate">{s.description || '—'}</span>
+                        <span className="font-bold w-24 text-right">Bs. {fmt(s.amount)}</span>
+                        <span className="text-[10px] w-28 text-right shrink-0 truncate text-purple-400">{s.by}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-gray-100 text-[10px] text-gray-400">
+              ✅ coincide · 🔗 un solo pago del banco = suma de varios registros · 🟡 monto ok, fecha distinta · 👁️ en el banco, no en el sistema · ⚠️ en el sistema como BNB, no en el banco · 👤 quién pagó según el banco · 💡 pista
             </div>
           </div>
         </div>
