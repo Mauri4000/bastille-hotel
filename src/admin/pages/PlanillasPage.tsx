@@ -442,7 +442,7 @@ function QuickModal({ member, existing, year, month, onClose, onSave }: {
                     <input className={num} type="number" value={form.feriadoFijoWeekdayDays || ''}
                       onChange={e => set('feriadoFijoWeekdayDays', +e.target.value)} placeholder="0" />
                     {form.feriadoFijoWeekdayDays > 0 && (
-                      <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoFijoWeekdayDays * dailyRate)}</p>
+                      <p className="text-[10px] text-green-600 mt-0.5">+Bs. {fmtN(form.feriadoFijoWeekdayDays * dailyRate)} <span className="text-gray-400">({form.feriadoFijoWeekdayDays} × Bs. {fmtN(dailyRate)}: 1 día de sueldo por feriado)</span></p>
                     )}
                   </div>
                   <div>
